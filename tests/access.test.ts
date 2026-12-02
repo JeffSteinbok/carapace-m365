@@ -218,6 +218,47 @@ describe("writes", () => {
 });
 
 describe("mapped broker accounts", () => {
+  it("searches the default and mapped mailboxes with the same query and separate broker tokens", async () => {
+    const mainBroker = "https://main.example/token";
+    const partnerBroker = "https://partner.example/token";
+    const { tools } = await loadPlugin({
+      tokenBrokerUrl: mainBroker,
+      tokenBrokerSecret: "main-secret",
+      features: ["mail-read"],
+      defaultAgents: ["main"],
+      accounts: {
+        partner: {
+          agents: ["partner"],
+          tokenBrokerUrl: partnerBroker,
+          tokenBrokerSecret: "partner-secret",
+          features: ["mail-read"],
+        },
+      },
+    });
+    const request = mockHttpsSeq(
+      ['{"access_token":"main-token"}', 200],
+      ['{"value":[{"subject":"Main invoice"}]}', 200],
+      ['{"access_token":"partner-token"}', 200],
+      ['{"value":[{"subject":"Partner invoice"}]}', 200],
+    );
+    const params = { query: "invoice", subject: "invoice" };
+    const mainResult = text(await tools.outlook_search(main).execute("id", params));
+    const partnerResult = text(await tools.outlook_search({ agentId: "partner" }).execute("id", params));
+    expect(mainResult.messages.map((message: { subject: string }) => message.subject)).toEqual(["Main invoice"]);
+    expect(partnerResult.messages.map((message: { subject: string }) => message.subject)).toEqual(["Partner invoice"]);
+
+    const urls = request.mock.calls.map(call => String(call[0]));
+    expect([urls[0], urls[2]]).toEqual([mainBroker, partnerBroker]);
+    expect(urls[1]).toBe(urls[3]);
+    expect(new URL(urls[1]).searchParams.has("$search")).toBe(true);
+    expect(request.mock.calls.map(call => (call[1] as https.RequestOptions).headers)).toEqual([
+      expect.objectContaining({ Authorization: "Bearer main-secret" }),
+      expect.objectContaining({ Authorization: "Bearer main-token" }),
+      expect.objectContaining({ Authorization: "Bearer partner-secret" }),
+      expect.objectContaining({ Authorization: "Bearer partner-token" }),
+    ]);
+  });
+
   it("requires trusted identity and refuses disabled or shared-account routes before Graph", async () => {
     const request = vi.spyOn(https, "request");
     const { tools } = await loadPlugin({

@@ -13,6 +13,7 @@ import {
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
 import { DirectTokenStateStore } from "./direct-token-state.js";
+import { calendarContinuationPath, calendarEventPath, continuationPath, GRAPH_BASE } from "./graph-url.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -28,15 +29,17 @@ export interface OutlookCalendarConfig {
   directTokenStatePath: string;
   features: string[];
   oneDriveDeniedPaths?: string[];
+  attachmentSaveDirectory?: string;
   personalCalendarNames: string[];
   familyCalendarNames: string[];
+  maskPrivateFamilyEvents?: boolean;
 }
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
+const CALENDAR_PAGE_LIMIT = 50;
 const SCOPES = {
   calendarRead: ["Calendars.Read"],
   calendarWrite: ["Calendars.ReadWrite"],
@@ -62,10 +65,10 @@ function taskReadScopes(config: OutlookCalendarConfig): readonly string[] {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-function httpGet(url: string, token: string, extraHeaders: Record<string, string> = {}): Promise<string> {
+function httpGet(url: string, token: string, extraHeaders: Record<string, string> = {}): Promise<{ status: number; data: string }> {
   return new Promise((resolve, reject) => {
     const req = https.request(url, { method: "GET", headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...extraHeaders }, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve(data));
+      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, data }));
     });
     req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); }); req.end();
   });
@@ -214,7 +217,35 @@ function httpPatch(url: string, body: string, token: string): Promise<string> {
 
 async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}): Promise<unknown> {
   const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders);
-  return JSON.parse(res);
+  return JSON.parse(res.data);
+}
+
+async function readCalendarView(
+  token: string,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<Array<Record<string, unknown>>> {
+  const events: Array<Record<string, unknown>> = [];
+  const visited = new Set<string>();
+  let pagePath = path;
+  for (let pageNumber = 0; pageNumber < CALENDAR_PAGE_LIMIT; pageNumber++) {
+    if (visited.has(pagePath)) throw new Error("Microsoft Graph repeated a calendar continuation link");
+    visited.add(pagePath);
+    const response = await httpGet(`${GRAPH_BASE}${pagePath}`, token, headers);
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Microsoft Graph calendar page request failed (HTTP ${response.status})`);
+    }
+    const page: { value?: Array<Record<string, unknown>>; "@odata.nextLink"?: unknown } =
+      JSON.parse(response.data);
+    if (!Array.isArray(page?.value)) throw new Error("Microsoft Graph did not return a calendar page");
+    events.push(...page.value);
+    const next = page["@odata.nextLink"];
+    if (next === undefined) return events;
+    const linkError = "Microsoft Graph returned an invalid calendar continuation link";
+    if (typeof next !== "string") throw new Error(linkError);
+    pagePath = calendarContinuationPath(next, path, linkError);
+  }
+  throw new Error(`Microsoft Graph calendar query exceeded the ${CALENDAR_PAGE_LIMIT}-page limit`);
 }
 
 async function graphPost(token: string, path: string, body: unknown): Promise<unknown> {
@@ -302,6 +333,16 @@ async function resolveTaskList(
 // Helpers
 // ---------------------------------------------------------------------------
 
+function shareableSensitivity(value: unknown): boolean {
+  return typeof value === "string" && ["normal", "personal", "confidential"].includes(value.toLowerCase());
+}
+
+function formatSharedFamilyEvent(event: Record<string, unknown>): Record<string, unknown> {
+  const formatted = formatEvent(event);
+  if (shareableSensitivity(event.sensitivity)) return formatted;
+  return { subject: "busy (private)", start: formatted.start, end: formatted.end, show_as: "busy" };
+}
+
 function utcToLocal(s: string): string {
   try {
     const dt = new Date(s.slice(0, 19) + "Z");
@@ -324,6 +365,7 @@ function formatEvent(e: Record<string, unknown>): Record<string, unknown> {
     organizer: ((e.organizer as Record<string, Record<string, string>>)?.emailAddress?.name || ((e.organizer as Record<string, Record<string, string>>)?.emailAddress?.address ?? "")),
     my_status: ((e.responseStatus as Record<string, string>)?.response ?? "none"), show_as: String(e.showAs ?? "busy"),
     is_all_day: Boolean(e.isAllDay),
+    ...(typeof e.sensitivity === "string" ? { sensitivity: e.sensitivity } : {}),
   };
   if (attendees.length) result.attendees = attendees;
   const bodyObj = e.body as Record<string, string> | undefined;
@@ -410,9 +452,8 @@ export async function fetchCalendar(
     const searchNames = calendarSearchNames(config, key);
     const calId = searchNames.map(n => calMap[n]).find(Boolean);
     if (!calId) { results[key] = { label: key, error: `Calendar not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] }; continue; }
-    const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body", "$orderby": "start/dateTime", "$top": "100", "startDateTime": `${start}T00:00:00`, "endDateTime": `${end}T00:00:00` }).toString();
-    const evData = await graphGet(token, `/me/calendars/${calId}/calendarView?${qp}`) as { value: Array<Record<string, unknown>> };
-    const events = (evData.value ?? []).map(formatEvent);
+    const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", "startDateTime": `${start}T00:00:00`, "endDateTime": `${end}T00:00:00` }).toString();
+    const events = (await readCalendarView(token, `/me/calendars/${calId}/calendarView?${qp}`)).map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
     results[key] = { label: key === "personal" ? "Personal" : "Family", count: events.length, start_date: start, end_date: end, events };
   }
   return results;
@@ -528,7 +569,7 @@ export async function updateEvent(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  if (!params.event_id) return { error: "event_id is required" };
+  const eventPath = calendarEventPath(params.event_id);
 
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
   const patch: Record<string, unknown> = {};
@@ -574,7 +615,7 @@ export async function updateEvent(
         // correction below would not fire, shifting the event a day later.
         const cur = await graphGet(
           token,
-          `/me/events/${params.event_id}?$select=start,end`,
+          `${eventPath}?$select=start,end`,
           { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` },
         ) as Record<string, unknown>;
         const curStartIso = String((cur.start as Record<string, string> | undefined)?.dateTime ?? "");
@@ -597,7 +638,7 @@ export async function updateEvent(
 
   // Attendee merge: fetch current, diff, patch full list
   if (params.add_attendees?.length || params.remove_attendees?.length) {
-    const evData = await graphGet(token, `/me/events/${params.event_id}?$select=attendees`) as Record<string, unknown>;
+    const evData = await graphGet(token, `${eventPath}?$select=attendees`) as Record<string, unknown>;
     const current = ((evData.attendees ?? []) as Array<Record<string, unknown>>).map(a => {
       const ea = (a.emailAddress as Record<string, string> | undefined) ?? {};
       return { email: (ea.address ?? "").toLowerCase(), type: String(a.type ?? "required") };
@@ -618,7 +659,7 @@ export async function updateEvent(
     return { error: "No fields to update were provided" };
   }
 
-  const res = await httpRequest("PATCH", `${GRAPH_BASE}/me/events/${params.event_id}`, token, JSON.stringify(patch));
+  const res = await httpRequest("PATCH", `${GRAPH_BASE}${eventPath}`, token, JSON.stringify(patch));
   if (res.status < 200 || res.status >= 300) {
     const err = JSON.parse(res.data ?? "{}");
     return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
@@ -644,13 +685,13 @@ export async function updateEvent(
 export async function resolveEventCalendar(
   config: OutlookCalendarConfig,
   eventId: string,
-): Promise<{ key?: string; name?: string; error?: string }> {
+): Promise<{ key?: string; name?: string; error?: string; privateSharedEvent?: boolean }> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  if (!eventId) return { error: "event_id is required" };
+  const eventPath = calendarEventPath(eventId);
   // Same scope as the write that follows, so no extra consent is needed.
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
-  const cal = await graphGet(token, `/me/events/${eventId}/calendar?$select=id,name`) as {
+  const cal = await graphGet(token, `${eventPath}/calendar?$select=id,name`) as {
     id?: string; name?: string; error?: { message?: string };
   };
   if (!cal?.id) return { error: cal?.error?.message ?? "event or its calendar was not found" };
@@ -661,7 +702,13 @@ export async function resolveEventCalendar(
   for (const key of Object.keys(CALENDAR_DEFAULTS)) {
     const names = calendarSearchNames(config, key);
     const resolvedId = names.map(n => calMap[n]).find(Boolean);
-    if (resolvedId ? resolvedId === cal.id : names.includes(name)) return { key, name: cal.name };
+    if (resolvedId ? resolvedId === cal.id : names.includes(name)) {
+      if (key !== "family" || !config.maskPrivateFamilyEvents) return { key, name: cal.name };
+      const event = await graphGet(token, `${eventPath}?$select=sensitivity`) as {
+        sensitivity?: string;
+      };
+      return { key, name: cal.name, privateSharedEvent: !shareableSensitivity(event?.sensitivity) };
+    }
   }
   return { key: undefined, name: cal.name };
 }
@@ -676,10 +723,10 @@ export async function deleteEvent(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  if (!params.event_id) return { error: "event_id is required" };
+  const eventPath = calendarEventPath(params.event_id);
 
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
-  const res = await httpRequest("DELETE", `${GRAPH_BASE}/me/events/${params.event_id}`, token);
+  const res = await httpRequest("DELETE", `${GRAPH_BASE}${eventPath}`, token);
   if (res.status === 204) return { success: true, event_id: params.event_id };
   if (res.status < 200 || res.status >= 300) {
     const err = (() => { try { return JSON.parse(res.data ?? "{}"); } catch { return {}; } })();
@@ -774,6 +821,15 @@ export interface QueryEventsParams {
 /** Calendar timezone used when interpreting and returning query results. */
 const QUERY_TIMEZONE = "America/Los_Angeles";
 
+const queryOffset = new Intl.DateTimeFormat("en-US", { timeZone: QUERY_TIMEZONE, timeZoneName: "longOffset" });
+
+function queryMidnight(date: string): string {
+  // 08:00 UTC is midnight or 01:00 Pacific, before any DST change that day.
+  const offset = queryOffset.formatToParts(new Date(`${date}T08:00:00Z`))
+    .find(part => part.type === "timeZoneName")!.value.slice(3);
+  return `${date}T00:00:00${offset}`;
+}
+
 /** Today's date in QUERY_TIMEZONE as YYYY-MM-DD (toISOString would give UTC). */
 function todayLocalDate(): string {
   return new Date().toLocaleDateString("en-CA", { timeZone: QUERY_TIMEZONE });
@@ -781,16 +837,34 @@ function todayLocalDate(): string {
 
 /** Shift a YYYY-MM-DD date string by N days without timezone drift. */
 function addDays(date: string, days: number): string {
-  const [y, m, d] = date.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dt = new Date(`${date}T00:00:00Z`);
   dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
+  return dt.toISOString().split("T")[0];
+}
+
+function validQueryDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && addDays(value, 0) === value;
 }
 
 export async function queryEvents(
   config: OutlookCalendarConfig,
   params: QueryEventsParams,
 ): Promise<unknown> {
+  const hasDateRange = !params.uid && (params.after !== undefined || params.before !== undefined);
+  const startDate = hasDateRange ? params.after ?? todayLocalDate() : undefined;
+  let lastDay: string | undefined;
+  let endDate: string | undefined;
+  if (startDate !== undefined) {
+    if (!validQueryDate(startDate) || (params.before !== undefined && !validQueryDate(params.before))) {
+      return { error: "Use valid YYYY-MM-DD dates for after and before." };
+    }
+    if (params.before !== undefined && params.before < startDate) {
+      return { error: "before must be on or after after." };
+    }
+    lastDay = params.before ?? addDays(startDate, 90);
+    endDate = addDays(lastDay, 1);
+    if (!validQueryDate(endDate)) return { error: "Calendar query end date is out of range." };
+  }
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.calendarRead);
@@ -811,10 +885,18 @@ export async function queryEvents(
     calendarBase = `/me/calendars/${calId}`;
   }
 
+  if (params.calendar === "family" && config.maskPrivateFamilyEvents &&
+      (params.uid || params.text || params.attendee)) {
+    return { error: "Use a date range without identity filters for this shared calendar" };
+  }
+
   if (params.uid) {
     const res = await graphGet(token, `${calendarBase}/events?$filter=iCalUId eq '${esc(params.uid)}'`) as { value: Array<Record<string, unknown>> };
     return { events: (res.value ?? []).map(formatEvent) };
   }
+
+  const format = params.calendar === "family" && config.maskPrivateFamilyEvents
+    ? formatSharedFamilyEvent : formatEvent;
 
   const applyFilters = (events: Array<Record<string, unknown>>) => {
     let out = events;
@@ -838,29 +920,23 @@ export async function queryEvents(
   // filtering it on start/end drops all-day and multi-day events that straddle
   // a boundary. calendarView expands recurrences and returns anything
   // overlapping the window, which is what a "what's on this date" query means.
-  if (params.after || params.before) {
-    const startDate = params.after ?? todayLocalDate();
-    const lastDay = params.before ?? addDays(startDate, 90);
+  if (startDate !== undefined && lastDay !== undefined && endDate !== undefined) {
     // `before` names a day the caller wants included, so the half-open window
     // runs to the start of the following day.
     const qp = new URLSearchParams({
-      "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body",
+      "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity",
       "$orderby": "start/dateTime",
       "$top": "200",
-      startDateTime: `${startDate}T00:00:00`,
-      endDateTime: `${addDays(lastDay, 1)}T00:00:00`,
+      startDateTime: queryMidnight(startDate),
+      endDateTime: queryMidnight(endDate),
     }).toString();
 
     // Without an explicit calendar this queries the default calendar only.
     // "personal"/"family" resolve by name the same way outlook_calendar_fetch does.
     const viewPath = `${calendarBase}/calendarView?${qp}`;
 
-    const res = await graphGet(
-      token,
-      viewPath,
-      { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` },
-    ) as { value: Array<Record<string, unknown>> };
-    const events = applyFilters((res.value ?? []).map(formatEvent));
+    const rows = await readCalendarView(token, viewPath, { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` });
+    const events = applyFilters(rows.map(format));
     return { calendar: params.calendar ?? "default", start_date: startDate, end_date: lastDay, count: events.length, events };
   }
 
@@ -869,7 +945,7 @@ export async function queryEvents(
     ? `?$filter=${encodeURIComponent(`contains(subject,'${esc(params.text)}')`)}&$top=50&$orderby=start/dateTime`
     : `?$top=20&$orderby=start/dateTime`;
   const res = await graphGet(token, `${calendarBase}/events${qs}`) as { value: Array<Record<string, unknown>> };
-  const events = applyFilters((res.value ?? []).map(formatEvent));
+  const events = applyFilters((res.value ?? []).map(format));
 
   return { count: events.length, events };
 }
@@ -894,17 +970,90 @@ export async function searchMail(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const limit = params.limit ?? 10;
-  const filters: string[] = [];
-  if (params.from) filters.push(`from/emailAddress/address eq '${esc(String(params.from))}'`);
-  if (params.subject) filters.push(`contains(subject,'${esc(String(params.subject))}')`);
-  if (params.since) filters.push(`receivedDateTime ge ${params.since}T00:00:00Z`);
-  if (params.before) filters.push(`receivedDateTime le ${params.before}T00:00:00Z`);
-  const base = `/me/messages?$top=${limit}&$select=subject,from,receivedDateTime,isRead,bodyPreview&$orderby=receivedDateTime%20desc`;
-  const path = filters.length ? `${base}&$filter=${encodeURIComponent(filters.join(" and "))}` : base;
-  const data = await graphGet(token, path) as { value: Array<Record<string, unknown>> };
-  return { messages: (data.value ?? []).map(m => formatMessage(m, true)), count: data.value?.length ?? 0 };
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    return { error: "limit must be an integer from 1 to 1000" };
+  }
+  const dayStart = (date: string): number => {
+    const ms = Date.parse(date + "T00:00:00Z");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(ms)
+        || new Date(ms).toISOString().slice(0, 10) !== date) {
+      throw new Error("since and before must use valid YYYY-MM-DD dates");
+    }
+    return ms;
+  };
+  const since = params.since === undefined ? undefined : dayStart(params.since);
+  const until = params.before === undefined ? undefined : dayStart(params.before) + 86_400_000;
+  if (since !== undefined && until !== undefined && since >= until) {
+    return { error: "since must be on or before before" };
+  }
+  if (until !== undefined && new Date(until).getUTCFullYear() > 9999) {
+    return { error: "before must be earlier than 9999-12-31" };
+  }
+
+  const query = params.query?.trim();
+  const sender = params.from?.trim();
+  const subject = params.subject;
+  const structured = Boolean(sender || subject || since !== undefined || until !== undefined);
+  const options = new URLSearchParams({
+    $top: String(query && structured ? Math.max(limit, 100) : limit),
+    $select: "subject,from,receivedDateTime,isRead,bodyPreview",
+  });
+  if (query) {
+    const phrase = JSON.stringify(query);
+    options.set("$search", JSON.stringify(`(subject:${phrase} OR body:${phrase})`));
+  } else {
+    // Graph requires the sort property to lead any OData filter.
+    options.set("$orderby", "receivedDateTime desc");
+    const filters: string[] = [];
+    if (since !== undefined) filters.push(`receivedDateTime ge ${new Date(since).toISOString()}`);
+    if (until !== undefined) filters.push(`receivedDateTime lt ${new Date(until).toISOString()}`);
+    if (filters.length === 0 && (sender || subject)) {
+      filters.push("receivedDateTime ge 0001-01-01T00:00:00Z");
+    }
+    if (sender) filters.push(`from/emailAddress/address eq '${esc(sender)}'`);
+    if (subject) filters.push(`contains(subject,'${esc(subject)}')`);
+    if (filters.length) options.set("$filter", filters.join(" and "));
+  }
+
+  const token = await getGraphAccessToken(config, SCOPES.mailRead);
+  const resource = "/me/messages";
+  let path: string | undefined = `${resource}?${options}`;
+  const visited = new Set<string>();
+  const messages: ReturnType<typeof formatMessage>[] = [];
+  while (path && messages.length < limit) {
+    if (visited.has(path) || visited.size >= 50) {
+      throw new Error("Microsoft Graph search pagination limit exceeded");
+    }
+    visited.add(path);
+    const res = await httpGet(`${GRAPH_BASE}${path}`, token);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Microsoft Graph mail search failed (HTTP ${res.status})`);
+    }
+    const page = JSON.parse(res.data) as {
+      value: Array<Record<string, unknown>>;
+      "@odata.nextLink"?: string;
+    };
+    if (!Array.isArray(page.value)) throw new Error("Invalid Microsoft Graph mail search response");
+    for (const message of page.value) {
+      // Graph cannot combine $search and $filter.
+      if (query && structured) {
+        const from = message.from as { emailAddress?: { address?: string } } | undefined;
+        const received = Date.parse(String(message.receivedDateTime));
+        if (sender && from?.emailAddress?.address?.toLowerCase() !== sender.toLowerCase()) continue;
+        if (subject && !String(message.subject ?? "").toLowerCase().includes(subject.toLowerCase())) continue;
+        if (since !== undefined && !(received >= since)) continue;
+        if (until !== undefined && !(received < until)) continue;
+      }
+      messages.push(formatMessage(message, true));
+      if (messages.length === limit) break;
+    }
+    const next: string | undefined = page["@odata.nextLink"];
+    path = messages.length < limit && next
+      ? continuationPath(next, resource, "Invalid Microsoft Graph mail continuation link")
+      : undefined;
+  }
+  return { messages, count: messages.length };
 }
 
 export async function readMessage(
@@ -923,33 +1072,85 @@ export async function readMessage(
 
 export async function saveAttachments(
   config: OutlookMailConfig,
-  params: { message_id: string; output_dir: string; content_types?: string[] },
+  params: { message_id: string; output_dir?: string; content_types?: string[] },
 ): Promise<unknown> {
-  const { default: fs } = await import("node:fs");
-  const { default: path } = await import("node:path");
+  const { link, lstat, mkdtemp, realpath, rm, rmdir, stat, unlink, writeFile } = await import("node:fs/promises");
+  const { basename, isAbsolute, join } = await import("node:path");
   const msgId = params.message_id?.trim();
-  const outputDir = params.output_dir?.trim();
   if (!msgId) return { error: "message_id is required" };
-  if (!outputDir) return { error: "output_dir is required" };
+  const configuredDir = config.attachmentSaveDirectory;
+  if (!configuredDir || !isAbsolute(configuredDir)) {
+    return { error: "Set attachmentSaveDirectory to a dedicated absolute directory before saving attachments" };
+  }
+  if (params.output_dir !== undefined && params.output_dir !== configuredDir) {
+    return { error: "output_dir must match attachmentSaveDirectory" };
+  }
+  const destination = await realpath(configuredDir);
+  const directoryStat = await stat(destination);
+  if (!directoryStat.isDirectory()) {
+    return { error: "attachmentSaveDirectory must resolve to an existing directory" };
+  }
+  if (process.platform !== "win32" && (directoryStat.mode & 0o077) !== 0) {
+    return { error: "attachmentSaveDirectory must be private on Unix (for example, mode 0700)" };
+  }
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const filters = params.content_types ?? ["image/*"];
-  fs.mkdirSync(outputDir, { recursive: true });
   const attData = await graphGet(token, `/me/messages/${encodeURIComponent(msgId)}/attachments`) as { value: Array<Record<string, unknown>> };
   const saved: string[] = [];
-  for (const att of attData.value ?? []) {
-    const ct = String(att.contentType ?? "");
-    const matches = filters.some(f => { if (f.endsWith("/*")) return ct.startsWith(f.slice(0, -1)); return ct === f; });
-    if (!matches) continue;
-    const name = String(att.name ?? "attachment");
-    const safe = path.basename(name).replace(/[/\\]/g, "_") || "attachment";
-    const dest = path.join(outputDir, safe);
-    const content = String(att.contentBytes ?? "");
-    fs.writeFileSync(dest, Buffer.from(content, "base64"));
-    saved.push(dest);
+  const skippedExisting: string[] = [];
+  let staging: string | undefined;
+  try {
+    for (const att of attData.value ?? []) {
+      const ct = String(att.contentType ?? "");
+      const matches = filters.some(f => f.endsWith("/*") ? ct.startsWith(f.slice(0, -1)) : ct === f);
+      if (!matches || typeof att.contentBytes !== "string") continue;
+      const originalName = String(att.name ?? "");
+      const leaf = basename(originalName);
+      const reservedOnWindows = process.platform === "win32" && (
+        /[<>:"|?*\x00-\x1f]|[. ]$/.test(leaf) ||
+        /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(leaf)
+      );
+      const name = leaf && leaf !== "." && leaf !== ".." && !leaf.includes("\0") && !reservedOnWindows
+        ? leaf
+        : `attachment-${createHash("sha256").update(originalName).digest("hex").slice(0, 12)}`;
+      const file = join(destination, name);
+      const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (existing) {
+        skippedExisting.push(name);
+        continue;
+      }
+
+      // Stage the complete file before exposing its name. link() creates the
+      // destination atomically and fails if anything already occupies it.
+      staging ??= await mkdtemp(join(destination, ".m365-attachments-"));
+      const stagedFile = join(staging, "attachment");
+      await writeFile(stagedFile, Buffer.from(att.contentBytes, "base64"), { flag: "wx", mode: 0o600 });
+      try {
+        await link(stagedFile, file);
+        saved.push(file);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") {
+          skippedExisting.push(name);
+        } else if (code && ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EPERM"].includes(code)) {
+          throw new Error("attachmentSaveDirectory must allow hard links. Choose a supported local filesystem or check its permissions.");
+        } else {
+          throw error;
+        }
+      }
+      await unlink(stagedFile);
+    }
+  } finally {
+    if (staging) {
+      await rm(join(staging, "attachment"), { force: true });
+      await rmdir(staging);
+    }
   }
-  return { saved, count: saved.length };
+  return { saved, count: saved.length, skipped_existing: skippedExisting };
 }
 
 // ---------------------------------------------------------------------------

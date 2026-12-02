@@ -341,11 +341,124 @@ describe("outlook_inbox", () => {
 // ---------------------------------------------------------------------------
 
 describe("outlook_search", () => {
-  it("returns search results", async () => {
-    mockHttpsSeq([TOKEN, 200], [MESSAGES, 200]);
+  const endpoint = "https://graph.microsoft.com/v1.0/me/messages";
+  const next = endpoint + "?$skiptoken=next";
+  const empty = '{"value":[]}';
+
+  async function search(params: Record<string, unknown>, ...pages: Array<[string, number]>) {
+    const spy = mockHttpsSeq([TOKEN, 200], ...pages);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_search"].execute("id", { subject: "Hello" })) as { count: number };
-    expect(data.count).toBe(2);
+    const result = resultText(await api.tools.outlook_search.execute("id", params));
+    const urls = spy.mock.calls.slice(1).map(call => String(call[0]));
+    return { result, urls };
+  }
+
+  it("lists recent messages for empty input", async () => {
+    const { result, urls } = await search({}, [MESSAGES, 200]);
+    const url = new URL(urls[0]);
+    expect(url.origin + url.pathname).toBe(endpoint);
+    expect(url.searchParams.get("$top")).toBe("10");
+    expect(url.searchParams.get("$orderby")).toBe("receivedDateTime desc");
+    expect(url.searchParams.has("$filter")).toBe(false);
+    expect(url.searchParams.has("$search")).toBe(false);
+    expect(result.count).toBe(2);
+  });
+
+  it.each([
+    ["intuit", '"intuit"'],
+    ["Blade & Spade", '"Blade & Spade"'],
+    [String.raw`A "quote" \ path`, String.raw`"A \"quote\" \\ path"`],
+  ])("searches subject and body for %s", async (query, phrase) => {
+    const { result, urls } = await search({ query, limit: 3 }, [empty, 200]);
+    const options = new URL(urls[0]).searchParams;
+    expect(options.getAll("$search").map(value => JSON.parse(value))).toEqual([
+      "(subject:" + phrase + " OR body:" + phrase + ")",
+    ]);
+    expect(options.get("$top")).toBe("3");
+    expect(options.has("$orderby")).toBe(false);
+    expect(options.has("$filter")).toBe(false);
+    expect(result).toEqual({ messages: [], count: 0 });
+  });
+
+  it.each([
+    [{ from: "alice@test.com" }, "receivedDateTime ge 0001-01-01T00:00:00Z and from/emailAddress/address eq 'alice@test.com'"],
+    [{ subject: "O'Reilly" }, "receivedDateTime ge 0001-01-01T00:00:00Z and contains(subject,'O''Reilly')"],
+    [{ before: "2026-05-02" }, "receivedDateTime lt 2026-05-03T00:00:00.000Z"],
+    [
+      { since: "2026-05-02", before: "2026-05-02", from: "alice@test.com", subject: "Hello" },
+      "receivedDateTime ge 2026-05-02T00:00:00.000Z and receivedDateTime lt 2026-05-03T00:00:00.000Z"
+        + " and from/emailAddress/address eq 'alice@test.com' and contains(subject,'Hello')",
+    ],
+  ])("builds a date-first OData filter for %j", async (params, filter) => {
+    const { result, urls } = await search(params, [MESSAGES, 200]);
+    const options = new URL(urls[0]).searchParams;
+    expect(options.get("$filter")).toBe(filter);
+    expect(options.get("$orderby")).toBe("receivedDateTime desc");
+    expect(options.has("$search")).toBe(false);
+    expect(result.count).toBe(2);
+  });
+
+  it.each([
+    [{ before: "2026-02-30" }, /valid YYYY-MM-DD/],
+    [{ since: "2026-05-03", before: "2026-05-02" }, /since must be/],
+    [{ limit: 0 }, /limit must be/],
+  ])("rejects invalid arguments %j before authentication", async (params, error) => {
+    const spy = mockHttpsSeq();
+    const { api } = await loadPlugin();
+    expect(resultText(await api.tools.outlook_search.execute("id", params)).error).toMatch(error);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("applies structured filters across full-text pages before limiting", async () => {
+    const matching = {
+      subject: "Re: BLADE & SPADE invoice",
+      from: { emailAddress: { address: "ALICE@test.com" } },
+      receivedDateTime: "2026-05-02T23:59:59Z",
+    };
+    const firstPage = {
+      value: [
+        { ...matching, subject: "Other subject" },
+        { ...matching, from: { emailAddress: { address: "not-alice@test.com" } } },
+        { ...matching, receivedDateTime: "2026-05-01T23:59:59Z" },
+        { ...matching, receivedDateTime: "2026-05-03T00:00:00Z" },
+      ],
+      "@odata.nextLink": next,
+    };
+    const { result, urls } = await search({
+      query: "invoice", from: "alice@test.com", subject: "Blade & Spade",
+      since: "2026-05-02", before: "2026-05-02", limit: 1,
+    }, [JSON.stringify(firstPage), 200], [JSON.stringify({ value: [matching, matching] }), 200]);
+    expect(new URL(urls[0]).searchParams.has("$filter")).toBe(false);
+    expect(urls.slice(1)).toEqual([next]);
+    expect(result.count).toBe(1);
+    expect(result.messages[0].subject).toBe(matching.subject);
+    expect(result.messages[0].received).toBe("2026-05-02");
+  });
+
+  it.each([
+    ["https://other.example/v1.0/me/messages?$skiptoken=next"],
+    ["https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=next"],
+  ])("rejects a continuation outside the mail search route", async (link) => {
+    const { result, urls } = await search({}, [JSON.stringify({ value: [], "@odata.nextLink": link }), 200]);
+    expect(result.error).toMatch(/Invalid Microsoft Graph mail continuation link/);
+    expect(urls).toHaveLength(1);
+  });
+
+  it("rejects a repeated continuation", async () => {
+    const page = JSON.stringify({ value: [], "@odata.nextLink": next });
+    const { result, urls } = await search({}, [page, 200], [page, 200]);
+    expect(result.error).toMatch(/pagination/);
+    expect(urls).toHaveLength(2);
+  });
+
+  it.each([
+    ['{"error":{"code":"InefficientFilter"}}', 400, /HTTP 400/],
+    ['{"error":{"code":"TooManyRequests"}}', 429, /HTTP 429/],
+    ['{"value":{}}', 200, /Invalid Microsoft Graph mail search response/],
+  ])("surfaces Graph failures for %s (HTTP %i)", async (body, status, error) => {
+    const { result } = await search({}, [body, status]);
+    expect(result.error).toMatch(error);
+    expect(result).not.toHaveProperty("count");
   });
 });
 
@@ -442,6 +555,21 @@ describe("outlook_calendar_fetch", () => {
     expect(data.personal).toBeDefined();
     expect(Array.isArray(data.personal.events)).toBe(true);
   });
+  it("supports days_ahead and reads rolling calendar continuations", async () => {
+    const next = "https://graph.microsoft.com/v1.0/me/calendars/cal-1/calendarView?$skiptoken=next";
+    const spy = mockHttpsSeq(
+      [TOKEN, 200], [CALENDARS, 200],
+      [JSON.stringify({ value: [], "@odata.nextLink": next }), 200], [EVENTS, 200],
+    );
+    const { api } = await loadPlugin();
+    const data = resultText(await api.tools.outlook_calendar_fetch.execute("id", {
+      calendar: "personal", days_ahead: 14,
+    }));
+    expect(data.personal.count).toBe(1);
+    expect(Date.parse(data.personal.end_date) - Date.parse(data.personal.start_date)).toBe(14 * 86400000);
+    expect(spy.mock.calls.at(-1)?.[0]).toBe(next);
+  });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -611,6 +739,38 @@ describe("outlook_query_events", () => {
   // A date range must use calendarView, not /me/events: calendarView expands
   // recurring series into occurrences and returns events overlapping the
   // window, so all-day and multi-day events are not dropped.
+  it("returns busy intervals for private or unclassified shared family events", async () => {
+    const { resolveConfig } = await import("../src/index.js");
+    const { queryEvents } = await import("../src/handlers.js");
+    const [seed] = JSON.parse(EVENTS).value;
+    const rows = [
+      { ...seed, sensitivity: "private", id: "private-id", subject: "hidden title" },
+      { ...seed, id: "unknown-id", subject: "unknown title", CLASS: "PUBLIC" },
+      { ...seed, sensitivity: "normal", id: "normal-id", subject: "normal title" },
+    ];
+    mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [{ name: "Your Family", id: "family-id" }] }), 200],
+      [JSON.stringify({ value: rows }), 200]);
+    const data = await queryEvents(resolveConfig({ maskPrivateFamilyEvents: true }), {
+      calendar: "family", after: "2026-05-03", before: "2026-05-03",
+    }) as { events: Array<Record<string, unknown>> };
+    expect(data.events.slice(0, 2)).toEqual(Array.from({length:2}, () => ({
+      subject: "busy (private)", start: expect.any(String), end: expect.any(String), show_as: "busy",
+    })));
+    expect(data.events[2]).toMatchObject({ id: "normal-id", subject: "normal title" });
+  });
+
+  it("passes the Graph privacy marker through date-based event queries", async () => {
+    const fixture = JSON.parse(EVENTS);
+    fixture.value[0].sensitivity = "private";
+    const httpsRequest = mockHttpsSeq([TOKEN, 200], [JSON.stringify(fixture), 200]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools["outlook_query_events"].execute("id", {
+      after: "2026-05-03", before: "2026-05-03",
+    }));
+    expect(decodeURIComponent(String(httpsRequest.mock.calls.at(-1)?.[0]))).toContain("body,sensitivity");
+    expect(result).toMatchObject({ events: [{ sensitivity: "private" }] });
+  });
+
   it("queries a date range via calendarView with an inclusive end day", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
@@ -621,9 +781,9 @@ describe("outlook_query_events", () => {
     const url = String(spy.mock.calls.at(-1)?.[0]);
     expect(url).toContain("/me/calendarView");
     expect(url).not.toContain("/me/events");
-    expect(decodeURIComponent(url)).toContain("startDateTime=2026-05-01T00:00:00");
+    expect(decodeURIComponent(url)).toContain("startDateTime=2026-05-01T00:00:00-07:00");
     // `before` is inclusive, so the half-open window ends at the next midnight.
-    expect(decodeURIComponent(url)).toContain("endDateTime=2026-05-04T00:00:00");
+    expect(decodeURIComponent(url)).toContain("endDateTime=2026-05-04T00:00:00-07:00");
     expect(data.start_date).toBe("2026-05-01");
     expect(data.end_date).toBe("2026-05-03");
     expect(data.count).toBe(1);
@@ -634,8 +794,8 @@ describe("outlook_query_events", () => {
     const { api } = await loadPlugin();
     await api.tools["outlook_query_events"].execute("id", { after: "2026-05-03", before: "2026-05-03" });
     const url = decodeURIComponent(String(spy.mock.calls.at(-1)?.[0]));
-    expect(url).toContain("startDateTime=2026-05-03T00:00:00");
-    expect(url).toContain("endDateTime=2026-05-04T00:00:00");
+    expect(url).toContain("startDateTime=2026-05-03T00:00:00-07:00");
+    expect(url).toContain("endDateTime=2026-05-04T00:00:00-07:00");
   });
 
   it("requests results in the calendar timezone", async () => {
@@ -662,10 +822,112 @@ describe("outlook_query_events", () => {
 
     const url = decodeURIComponent(String(spy.mock.calls.at(-1)?.[0]));
     expect(url).toContain("/me/calendars/fam-1/calendarView");
-    expect(url).toContain("startDateTime=2027-09-01T00:00:00");
-    expect(url).toContain("endDateTime=2027-10-01T00:00:00");
+    expect(url).toContain("startDateTime=2027-09-01T00:00:00-07:00");
+    expect(url).toContain("endDateTime=2027-10-01T00:00:00-07:00");
     expect(data.calendar).toBe("family");
     expect(data.count).toBe(1);
+  });
+
+  it("follows the OData key path Graph returns for a wide family query", async () => {
+    const fixture = JSON.parse(readFileSync(new URL("./fixtures/graph-calendar-continuation.json", import.meta.url), "utf8"));
+    const next = fixture["@odata.nextLink"];
+    const calendars = JSON.stringify({ value: [{ name: "Your Family", id: fixture.calendarId }] });
+    const spy = mockHttpsSeq(
+      [TOKEN, 200], [calendars, 200],
+      [JSON.stringify({ value: [], "@odata.nextLink": next }), 200], [EVENTS, 200],
+    );
+    const { api } = await loadPlugin();
+    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+      calendar: "family", after: "2026-01-01", before: "2027-02-28",
+    })) as { count: number };
+    const first = decodeURIComponent(String(spy.mock.calls.at(-2)?.[0]));
+    expect(first).toContain("startDateTime=2026-01-01T00:00:00-08:00");
+    expect(first).toContain("endDateTime=2027-03-01T00:00:00-08:00");
+    expect(spy.mock.calls.at(-1)?.[0]).toBe(next);
+    expect(spy.mock.calls.at(-1)?.[1]).toMatchObject({
+      headers: { Prefer: 'outlook.timezone="America/Los_Angeles"' },
+    });
+    expect(data.count).toBe(1);
+  });
+
+  it("rejects a continuation for a calendar whose ID differs only in case", async () => {
+    const calendars = JSON.stringify({ value: [{ name: "Your Family", id: "ABCd" }] });
+    const next = "https://graph.microsoft.com/v1.0/me/calendars('ABCD')/calendarView?$skiptoken=next";
+    const spy = mockHttpsSeq(
+      [TOKEN, 200], [calendars, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200],
+    );
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", {
+      calendar: "family", after: "2026-01-01", before: "2027-02-28",
+    }));
+    expect(result.error).toContain("invalid calendar continuation link");
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    "https://example.invalid/v1.0/me/calendarView?$skiptoken=next",
+    "https://graph.microsoft.com/v1.0/me/events?$skiptoken=next",
+    "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=next#",
+  ])("rejects an unsafe calendar continuation %s before requesting it", async (next) => {
+    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    expect(result.error).toContain("invalid calendar continuation link");
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a calendar continuation cycle", async () => {
+    const next = "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=next";
+    const page = JSON.stringify({ value: [], "@odata.nextLink": next });
+    const spy = mockHttpsSeq([TOKEN, 200], [page, 200], [page, 200]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    expect(result.error).toContain("repeated a calendar continuation link");
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops after 50 calendar pages even when every continuation is unique", async () => {
+    const pages = Array.from({ length: 50 }, (_, index): [string, number] => [
+      JSON.stringify({ value: [], "@odata.nextLink": `https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=${index}` }),
+      200,
+    ]);
+    const spy = mockHttpsSeq([TOKEN, 200], ...pages);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    expect(result.error).toContain("50-page limit");
+    expect(spy).toHaveBeenCalledTimes(51);
+  });
+
+  it("uses the Pacific offset at each boundary of a DST-spanning range", async () => {
+    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    const { api } = await loadPlugin();
+    await api.tools.outlook_query_events.execute("id", { after: "2027-03-14", before: "2027-03-14" });
+    const { searchParams } = new URL(String(spy.mock.calls.at(-1)?.[0]));
+    expect(searchParams.get("startDateTime")).toBe("2027-03-14T00:00:00-08:00");
+    expect(searchParams.get("endDateTime")).toBe("2027-03-15T00:00:00-07:00");
+  });
+
+  it.each([
+    [{ after: "2027-02-30" }, "YYYY-MM-DD"],
+    [{ after: "" }, "YYYY-MM-DD"],
+    [{ before: "2027-2-01" }, "YYYY-MM-DD"],
+    [{ after: "2027-03-02", before: "2027-03-01" }, "before must be on or after after"],
+  ])("rejects invalid date bounds %j without Graph requests", async (args, error) => {
+    const spy = mockHttpsSeq();
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", args));
+    expect(result.error).toContain(error);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [429, "{}", "HTTP 429"],
+    [200, "{}", "did not return a calendar page"],
+  ])("reports calendar page failures with HTTP status %i", async (status, body, error) => {
+    mockHttpsSeq([TOKEN, 200], [body, status]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    expect(result.error).toContain(error);
   });
 
   it("reports available calendars when the requested one is missing", async () => {

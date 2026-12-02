@@ -1,6 +1,7 @@
 {
   "name": "carapace-m365",
-  "version": "1.2.0",
+  "description": "🐚📧📅✅📁 Microsoft 365 tools for Outlook mail, calendars, Microsoft To Do, and OneDrive through Microsoft Graph.",
+  "version": "1.5.3",
   "type": "module",
   "main": "dist/plugin.js",
   "workspaces": [
@@ -13,17 +14,21 @@
   "files": [
     "dist",
     "openclaw.plugin.json",
-    "README.md"
+    "README.md",
+    "assets/icon.png",
+    "SECURITY.md"
   ],
   "scripts": {
     "build": "npm run typecheck && npm run build:auth && npm run build:plugin && npm run build:webhook",
     "build:auth": "npm run build --workspace @carapace/m365-graph-auth",
-    "build:plugin": "tsup && carapace-generate-cli --entry ./dist/plugin.js --out ./dist/bin",
+    "build:plugin": "tsup && carapace-generate-cli --entry ./dist/plugin.js --out ./dist/bin && npm run check:manifest",
+    "check:manifest": "node -e \"require('node:assert/strict').strictEqual(require('./openclaw.plugin.json').version, require('./package.json').version)\"",
     "build:webhook": "npm run build --workspace @carapace/m365-webhook",
     "login": "node scripts/login.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p services/m365-webhook/tsconfig.json",
-    "deploy": "node scripts/deploy.mjs"
+    "deploy": "node scripts/deploy.mjs",
+    "prepack": "npm run --silent check:manifest && node scripts/prepare-package.mjs"
   },
   "devDependencies": {
     "@carapace/m365-graph-auth": "1.0.0",
@@ -31,13 +36,19 @@
     "@types/node": "^26.6.2",
     "tsup": "^8.3.0",
     "typescript": "^7",
-    "vitest": "^4.1.10",
+    "vitest": "^5.1.2",
     "@sinclair/typebox": "^0.34.52"
   },
   "openclaw": {
     "extensions": [
       "./dist/adapter.js"
-    ]
+    ],
+    "compat": {
+      "pluginApi": ">=2026.11.10"
+    },
+    "build": {
+      "openclawVersion": "2026.11.10"
+    }
   },
   "peerDependencies": {
     "openclaw": "^2026.4.23"
@@ -49,5 +60,9 @@
   },
   "dependencies": {
     "carapace-plugin-sdk": "^3.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JeffSteinbok/carapace-m365.git"
   }
 }

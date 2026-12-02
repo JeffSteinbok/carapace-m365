@@ -1,10 +1,29 @@
 # 🐚 📧 📅 ✅ 📁 Carapace Microsoft 365
 
+[![npm](https://img.shields.io/npm/v/carapace-m365?style=flat&logo=npm)](https://www.npmjs.com/package/carapace-m365) [![ClawHub](https://img.shields.io/badge/ClawHub-catalog-blue?style=flat)](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365) [![CI](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml) [![Release](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml) [![Publish](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/publish.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/publish.yml)
+
 Microsoft 365 tools for Outlook mail, calendars, Microsoft To Do, and OneDrive
 through Microsoft Graph.
 
 The package is named `carapace-m365`. Outlook and OneDrive tool names remain
 brand-specific within the Microsoft 365 plugin.
+
+## Multiple accounts: one agent per family member
+
+Since 1.5.0, a single install can serve several Microsoft accounts, each mapped
+to its own OpenClaw agents. A household can give each person their own agent,
+connected only to that person's Outlook mail, calendar, To Do and OneDrive:
+
+- **Separate accounts:** each account has its own sign-in, refresh token, Graph
+  webhook subscription, mail rules and notification channel in the token broker.
+- **Strict mapping:** an agent mapped to an account uses only that account.
+  Once accounts are mapped, agents that aren't assigned to one are refused.
+- **Shared family calendars:** these can be shared across agents, with read and
+  write rules for each agent ([Calendar access control](#calendar-access-control)).
+  Private events on shared calendars are masked.
+
+Setup and an example config are in
+[Multiple broker accounts](#multiple-broker-accounts).
 
 ## Architecture
 
@@ -29,7 +48,35 @@ single-process use.
 
 ## Quick start
 
-### 1. Consent only to the features you want
+### 1. Register an app and sign in
+
+In Microsoft Entra ID, create an app registration. Choose personal Microsoft
+accounts, work/school accounts, or both as the supported account types. Use
+`consumers` for personal accounts, your tenant ID for a single work/school
+tenant, `organizations` for work/school accounts across tenants, or `common`
+for an app that accepts both. Copy the application (client) ID. Under
+**Authentication**, enable **Allow public client flows**. For browser sign-in
+with PKCE, also add `http://localhost` under **Mobile and desktop applications**.
+
+Under **API permissions**, select Microsoft Graph **Delegated permissions**
+for the features you intend to use. For example, add `Mail.Read` for reading
+mail. Work/school customers may need an administrator to grant consent.
+See the [app registration guide](https://github.com/JeffSteinbok/carapace-m365/blob/main/docs/custom-app-registration.md)
+for the scope mappings.
+
+Clone this repository to run the login script and broker service:
+
+```sh
+git clone https://github.com/JeffSteinbok/carapace-m365.git
+cd carapace-m365
+npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --device-code --token-file ./m365-refresh-token.private
+```
+
+Open Microsoft's verification address shown by the script
+([microsoft.com/link](https://www.microsoft.com/link) for personal accounts), enter
+the displayed code, and sign in to the intended account. Use a new token file
+for each login. Keep it private and outside version control. For browser
+sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
 The default grants the core capabilities:
 `calendar-write,mail-write,mail-send,tasks-write`. It does **not** add OneDrive,
@@ -37,10 +84,10 @@ and OneDrive tools are not registered unless `onedrive-read` or
 `onedrive-write` is explicitly enabled.
 
 ```powershell
-npm run login
+npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file ./m365-refresh-token.private
 ```
 
-Use `--features` for least-privilege or incremental consent:
+Keep the client, tenant, and token-file flags from the command above. The snippets below show feature and scope options:
 
 ```powershell
 # Read-only OneDrive
@@ -84,6 +131,7 @@ Set at least:
 
 ```text
 M365_CLIENT_ID=your-app-client-id
+M365_TENANT=consumers
 M365_REFRESH_TOKEN=the-token-from-login
 M365_FEATURES=calendar-write,mail-write,mail-send,tasks-write
 M365_TOKEN_BROKER_SECRET=a-long-random-secret
@@ -91,6 +139,9 @@ M365_WEBHOOK_URL=https://your-public-host/m365/webhook
 M365_WEBHOOK_CLIENT_STATE=another-long-random-secret
 NOTIFY_TARGET=your-openclaw-notification-target
 ```
+
+Set `M365_TENANT` to the tenant used during sign-in. Read the value for
+`M365_REFRESH_TOKEN` from the private token file into the service environment.
 
 Then start:
 
@@ -100,10 +151,16 @@ node services/m365-webhook/dist/index.js
 
 The service binds to `127.0.0.1:18790` by default, exposes authenticated
 `POST /token`, and accepts Graph notifications at `/m365/webhook`. See
-[services/m365-webhook/README.md](services/m365-webhook/README.md) for proxy,
+[webhook service guide](https://github.com/JeffSteinbok/carapace-m365/blob/main/services/m365-webhook/README.md) for proxy,
 state, deployment, and systemd details.
 
-### 3. Configure the plugin
+### 3. Install and configure the plugin
+
+```sh
+openclaw plugins install clawhub:carapace-m365
+```
+
+For more than one mailbox or identity, see [Multiple broker accounts](#multiple-broker-accounts).
 
 ```json
 {
@@ -221,6 +278,28 @@ confidential clients, see
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
 | `access` | — | Optional per-calendar read/write access control (see below) |
 
+### Calendar deletion and attachment storage
+
+OpenClaw requests capability consent at install. Microsoft Graph delegated
+permissions and the plugin's [feature settings](#least-privilege-permissions)
+control which account operations are available.
+
+- Calendar event deletion and cancellation are off by default. Set
+  `allowCalendarDeletion: true` for the assigned account only if it needs
+  those operations. The tool requires one Graph event ID, the same ID as
+  `confirm_event_id` to check the intended target, and calendar write access
+  when an ACL is configured. Obtain explicit user confirmation before calling
+  the tool. Deleting an organizer's event may notify attendees.
+- To let an account save Outlook attachments locally, set
+  `attachmentSaveDirectory` to an existing private absolute directory
+  controlled by the gateway operator, on a filesystem that supports hard
+  links. Use a distinct directory for each account. On Unix, set mode `0700`
+  to keep attachment names and contents private. The tool saves new files only and reports existing
+  names it skipped. Omit `output_dir` or pass that same configured directory.
+
+Set these options on the plugin config for the default account or in the
+corresponding `accounts.<account-id>` entry for a mapped account.
+
 ### Calendar access control
 
 Add an `access` block to restrict which agents and verified senders can read
@@ -265,7 +344,7 @@ How each tool is checked:
 | `outlook_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
 | `outlook_create_event` | write on `calendar` (default `personal`) |
 | `outlook_meeting` | write on `personal` |
-| `outlook_update_event`, `outlook_delete_event` | The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
+| `outlook_update_event`, `outlook_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
 
 A denial is returned as a tool error, for example
 `Access denied: agent "family" / sender +14255550100 may not read calendar "personal"`.
@@ -287,6 +366,17 @@ All existing names remain unchanged:
   `outlook_query_events`
 - Tasks: `outlook_task_lists`, `outlook_tasks`, `outlook_create_task`,
   `outlook_update_task`, `outlook_complete_task`, `outlook_delete_task`
+
+For personal or family conflict checks, call `outlook_query_events` with the calendar and
+inclusive `after` and `before` dates. The date range uses Pacific midnight boundaries
+and includes recurring occurrences. Calendar reads follow up to 50 Microsoft Graph
+calendar view pages and report an error if more pages are needed. Each Graph
+`nextLink` must use the original Graph origin and identify the same calendar view.
+The host and API version are case-insensitive. Other path segments, including
+the calendar ID, are compared case-sensitively after URL decoding. Graph's
+OData string-key form and the corresponding slash-separated path are equivalent.
+`outlook_calendar_fetch` reads a rolling window from today and accepts `days_ahead`
+as an alias for `days`.
 
 ### OneDrive tools
 
@@ -433,3 +523,50 @@ The pack contains only the plugin (`dist/` with the shared auth package
 bundled in). The token broker/webhook service (`services/m365-webhook`) and
 `npm run login` are separate and keep running from this checkout; the
 plugin reaches the broker over HTTP via `tokenBrokerUrl`.
+
+## Multiple broker accounts
+
+Set `M365_ACCOUNTS_PATH` for the webhook service to a JSON file with an
+`accounts` object keyed by account ID. Each account specifies `statePath`,
+`rulesPath`, `pipelineWorkspace`, `logPath`, `features`,
+`brokerSecretEnv`, `clientStateEnv` and `notify: { channel, target }`.
+An optional `mailStorePath` enables an account-specific SQLite store.
+Use distinct paths, secrets and client states. The file references credentials
+by environment variable name. Keep refresh tokens in the individual state files.
+
+The broker serves `POST /token/<account-id>`. Set `legacyTokenPath: true` on
+one account during migration to preserve its previous endpoint, state and
+subscription. All accounts use the same webhook URL. The service routes
+notifications by subscription ID and validates the matched account's client
+state. An unknown subscription requests a retry only when its client state
+matches a configured account. Each account requires an `allowedAgents` array that limits its rule file's agent and decision routes.
+
+In plugin config, use `accounts.<account-id>` with `agents`,
+`tokenBrokerUrl`, `tokenBrokerSecret`, `features` and optional calendar
+names and access rules. OpenClaw's agent context selects the account. Mapped
+agents use that broker exclusively. Use `defaultAgents` to explicitly assign agents to the default account. The plugin refuses unassigned agents when account assignments are configured.
+The local mail store and meeting invitation tools are unavailable to mapped agents.
+
+For remote sign-in, use `npm run login -- --device-code --token-file <new-private-path>`
+with the account's scopes. Enable public client flows in the app registration
+first. The command shows the verification code and saves the refresh token to
+the new file with private permissions.
+
+For example, include this mapping in `plugins.entries.m365.config` for an
+additional read-only mailbox called `shared` in the broker account file:
+
+```json
+{
+  "accounts": {
+    "shared": {
+      "agents": ["shared-assistant"],
+      "tokenBrokerUrl": "http://127.0.0.1:18790/token/shared",
+      "tokenBrokerSecret": "${M365_SHARED_BROKER_SECRET}",
+      "features": ["mail-read"]
+    }
+  }
+}
+```
+
+Use `M365_SHARED_BROKER_SECRET` as the service account's `brokerSecretEnv`
+and list `shared-assistant` in its `allowedAgents` if its rules route to that agent.

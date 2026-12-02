@@ -14,6 +14,7 @@ import {
   type ToolCallContext,
 } from "carapace-plugin-sdk";
 import { Type } from "@sinclair/typebox";
+import packageJson from "../package.json" with { type: "json" };
 import {
   DEFAULT_TOKEN_BROKER_URL,
   isM365FeatureEnabled,
@@ -61,6 +62,7 @@ import {
   readOneDriveFile,
   uploadOneDriveFile,
 } from "./onedrive.js";
+import { calendarEventPath } from "./graph-url.js";
 import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
 
 /**
@@ -72,12 +74,36 @@ import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
  */
 export const DEFAULT_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
 
+const destructiveOperationConfig = {
+  allowCalendarDeletion: Type.Optional(Type.Boolean({
+    description: "Allow this account to delete or cancel calendar events. Defaults to false.",
+  })),
+  attachmentSaveDirectory: Type.Optional(Type.String({
+    description: "Existing private absolute directory where this account may save new Outlook attachment files.",
+  })),
+};
+
+const accountSchema = Type.Object({
+  ...destructiveOperationConfig,
+  agents: Type.Array(Type.String(), { minItems: 1 }),
+  tokenBrokerUrl: Type.String({ minLength: 1 }),
+  tokenBrokerSecret: Type.String({ minLength: 1 }),
+  features: Type.Array(Type.String()),
+  familyCalendarNames: Type.Optional(Type.Array(Type.String())),
+  maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
+  personalCalendarNames: Type.Optional(Type.Array(Type.String())),
+  access: Type.Optional(Type.Unsafe<AccessConfig>(ACCESS_CONFIG_SCHEMA)),
+});
+
 const createBaseEntry = definePlugin({
   id: "m365",
   name: "Microsoft 365",
-  description: "Outlook mail, calendar, tasks, and OneDrive tools via Microsoft Graph",
+  description: packageJson.description,
 
   configSchema: Type.Object({
+    ...destructiveOperationConfig,
+    accounts: Type.Optional(Type.Record(Type.String(), accountSchema)),
+    defaultAgents: Type.Optional(Type.Array(Type.String(), { uniqueItems: true })),
     clientId: Type.Optional(Type.String({ description: "Microsoft OAuth client ID" })),
     clientSecret: Type.Optional(Type.String({ description: "Microsoft OAuth client secret" })),
     refreshToken: Type.Optional(Type.String({ description: "Microsoft OAuth refresh token" })),
@@ -170,10 +196,10 @@ const createBaseEntry = definePlugin({
     tool({
       name: "outlook_save_attachments",
       label: "Outlook Save Attachments",
-      description: "Download attachments from an Outlook message to a local directory.",
+      description: "Save Outlook attachments as new files in this account's configured directory.",
       parameters: Type.Object({
         message_id: Type.String({ description: "The Microsoft Graph message ID." }),
-        output_dir: Type.String({ description: "Local directory path to save attachments to (created if needed)." }),
+        output_dir: Type.Optional(Type.String({ description: "If supplied, must match the configured attachment save directory." })),
         content_types: Type.Optional(Type.Array(Type.String(), { description: "Content type filters (e.g. ['image/*']). Defaults to ['image/*']." })),
       }),
       async execute({ message_id, output_dir, content_types }, config) {
@@ -492,13 +518,15 @@ const createBaseEntry = definePlugin({
     tool({
       name: "outlook_calendar_fetch",
       label: "Outlook Calendar",
-      description: "Fetch upcoming events from Outlook personal, family, or combined calendars.",
+      description: "Fetch a rolling window of upcoming events from Outlook personal, family, or combined calendars via Microsoft Graph. For specific dates or conflict checks, use outlook_query_events with after and before.",
       parameters: Type.Object({
         calendar: Type.Optional(Type.Union([Type.Literal("personal"), Type.Literal("family"), Type.Literal("all")], { description: "Which calendar to fetch: personal, family, or all (default: all)." })),
         days: Type.Optional(Type.Integer({ description: "Number of days ahead to fetch events for (default: 7)." })),
+        days_ahead: Type.Optional(Type.Integer({ description: "Alias for days." })),
       }),
-      async execute({ calendar, days }, config, ctx) {
+      async execute({ calendar, days, days_ahead }, config, ctx) {
         try {
+          days ??= days_ahead;
           const requested = calendar ?? "all";
           if (requested !== "all") {
             const denied = calendarDenied(config.access, requested, "read", ctx);
@@ -566,9 +594,12 @@ const createBaseEntry = definePlugin({
         status: Type.Optional(Type.Union([Type.Literal("confirmed"), Type.Literal("tentative"), Type.Literal("cancelled")], { description: "Update event status. Note: 'cancelled' also cancels the event — use show_as to change free/busy only." })),
         is_all_day: Type.Optional(Type.Boolean({ description: "Convert to/from an all-day event. When true, start/end snap to whole days (end inclusive) and free/busy defaults to free." })),
         show_as: Type.Optional(Type.Union([Type.Literal("free"), Type.Literal("tentative"), Type.Literal("busy"), Type.Literal("oof"), Type.Literal("workingElsewhere")], { description: "Free/busy status shown to others (default: busy, or free for all-day events)." })),
+        confirm_event_id: Type.Optional(Type.String({ description: "For cancellation, repeat the exact event ID to confirm the target. Ask the user first." })),
       }),
       async execute(params, config, ctx) {
         try {
+          calendarEventPath(params.event_id);
+          if (params.status === "cancelled") requireCalendarDeletion(config, params);
           const denied = await eventWriteDenied(config, params.event_id, ctx);
           if (denied) return denied;
           return await updateEvent(resolveConfig(config), params);
@@ -581,12 +612,15 @@ const createBaseEntry = definePlugin({
     tool({
       name: "outlook_delete_event",
       label: "Outlook Delete Event",
-      description: "Delete (cancel) an Outlook calendar event by event ID.",
+      description: "Delete one Outlook event. Requires account opt-in and a matching target confirmation; ask the user first.",
       parameters: Type.Object({
         event_id: Type.String({ description: "Graph event ID to delete. Get this from outlook_calendar_fetch." }),
+        confirm_event_id: Type.String({ description: "Repeat the exact event ID to confirm the target. Ask the user before deleting." }),
       }),
       async execute(params, config, ctx) {
         try {
+          calendarEventPath(params.event_id);
+          requireCalendarDeletion(config, params);
           const denied = await eventWriteDenied(config, params.event_id, ctx);
           if (denied) return denied;
           return await deleteEvent(resolveConfig(config), params);
@@ -627,7 +661,7 @@ const createBaseEntry = definePlugin({
     tool({
       name: "outlook_query_events",
       label: "Outlook Query Events",
-      description: "Query calendar events by date range, text, attendee email, or iCalUId. Date ranges expand recurring events and include all-day and multi-day events overlapping the range.",
+      description: "Query Outlook personal or family events directly via Microsoft Graph. For scheduling and availability, set calendar, after, and before to query the exact date range, including future dates. Date ranges page through recurring and overlapping events. Also supports filtering by title, attendee email, or iCalUId.",
       parameters: Type.Object({
         after: Type.Optional(Type.String({ description: "First day to include (ISO date, e.g. 2026-03-01). Defaults to today when only `before` is given." })),
         before: Type.Optional(Type.String({ description: "Last day to include, inclusive (ISO date, e.g. 2026-04-01). Pass the same value as `after` to query a single day." })),
@@ -861,7 +895,26 @@ const createBaseEntry = definePlugin({
       },
     }),
 
-  ],
+  ].map((definition) => ({
+    ...definition,
+    async execute(params, rawConfig, ctx) {
+      const config = rawConfig as Parameters<typeof selectAccount>[0];
+      try {
+        const account = selectAccount(config, ctx);
+        const selected = account ?? config;
+        if (config.accounts || config.defaultAgents) {
+          const required = TOOL_REQUIRED_FEATURE[definition.name as keyof typeof TOOL_REQUIRED_FEATURE];
+          const defaultOnly = definition.name === "outlook_search_store" || definition.name === "outlook_meeting";
+          if ((account && defaultOnly) || !required || !isM365FeatureEnabled(configuredFeatures(selected), required)) {
+            return { error: "Tool unavailable for this Microsoft 365 account" };
+          }
+        }
+        return await definition.execute(params, selected, ctx);
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
+    },
+  })),
 });
 
 export const TOOL_REQUIRED_FEATURE = {
@@ -911,13 +964,44 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
   return parseM365Features(envFeatures || undefined);
 }
 
+type MappedAccount = import("@sinclair/typebox").Static<typeof accountSchema>;
+
+function selectAccount(
+  config: { accounts?: Record<string, MappedAccount>; defaultAgents?: string[] },
+  ctx: ToolCallContext | undefined,
+): MappedAccount | undefined {
+  if (!config.accounts && !config.defaultAgents) return undefined;
+  if (!ctx?.agentId) throw new Error("An authenticated agent context is required");
+  const agentId = ctx.agentId;
+  const matches = Object.values(config.accounts ?? {}).filter((account) => account.agents.includes(agentId));
+  if (matches.length > 1) throw new Error("Agent is assigned to multiple Microsoft 365 accounts");
+  const account = matches[0];
+  const defaultAllowed = config.defaultAgents?.includes(agentId);
+  if (!account && defaultAllowed) return undefined;
+  if (!account) throw new Error("Agent has no Microsoft 365 account assignment");
+  if (defaultAllowed) throw new Error("Agent is assigned to multiple Microsoft 365 accounts");
+  if (!account.tokenBrokerSecret.trim() || !account.tokenBrokerUrl.trim()) {
+    throw new Error("Mapped Microsoft 365 account requires its own broker URL and secret");
+  }
+  const fallback = resolveConfig(config as Parameters<typeof resolveConfig>[0]);
+  if (account.tokenBrokerUrl.trim() === fallback.tokenBrokerUrl
+      || account.tokenBrokerSecret.trim() === fallback.tokenBrokerSecret) {
+    throw new Error("Mapped Microsoft 365 account shares default broker credentials or URL");
+  }
+  return { ...account, familyCalendarNames: account.familyCalendarNames ?? [], personalCalendarNames: account.personalCalendarNames ?? [] };
+}
+
 export function createEntry(): PluginEntry {
   const entry = createBaseEntry();
   const registerAll = entry.register.bind(entry);
   return {
     ...entry,
     register(api: PluginApi) {
-      const features = configuredFeatures(api.pluginConfig);
+      const features = [
+        ...configuredFeatures(api.pluginConfig),
+        ...Object.values((api.pluginConfig?.accounts ?? {}) as Record<string, MappedAccount>)
+          .flatMap((account) => configuredFeatures(account)),
+      ];
       registerAll({
         ...api,
         registerTool(tool: unknown, opts?: { name?: string }) {
@@ -940,6 +1024,18 @@ export function createEntry(): PluginEntry {
 // ---------------------------------------------------------------------------
 // Calendar access control
 // ---------------------------------------------------------------------------
+
+function requireCalendarDeletion(
+  config: { allowCalendarDeletion?: boolean | string },
+  params: { event_id: string; confirm_event_id?: string },
+): void {
+  if (config.allowCalendarDeletion !== true && config.allowCalendarDeletion !== "true") {
+    throw new Error("Calendar deletion and cancellation are disabled for this account");
+  }
+  if (params.confirm_event_id !== params.event_id) {
+    throw new Error("Confirm the target by matching event_id in confirm_event_id");
+  }
+}
 
 /** ACL resource kind for calendars (`config.access.calendars`). */
 const CALENDARS = "calendars";
@@ -969,6 +1065,7 @@ async function eventWriteDenied(
 ): Promise<{ error: string } | undefined> {
   if (!isAccessControlled(config.access, CALENDARS)) return undefined;
   const found = await resolveEventCalendar(resolveConfig(config), eventId);
+  if (found.privateSharedEvent) return { error: "Private shared events can be changed by their owner." };
   if (found.error) return { error: `Access check failed: could not determine the calendar of event "${eventId}": ${found.error}` };
   if (!found.key) {
     const unknownId = `other:${found.name ?? "unknown"}`;
@@ -991,8 +1088,10 @@ export function resolveConfig(config: {
   tokenBrokerSecret?: string;
   features?: string[];
   oneDriveDeniedPaths?: string[];
+  attachmentSaveDirectory?: string;
   personalCalendarNames?: string[];
   familyCalendarNames?: string[];
+  maskPrivateFamilyEvents?: boolean;
 }): OutlookCalendarConfig {
   const env = (name: string): string => process.env[name]?.trim() || "";
   const parseNames = (values: string[] | undefined, key: string): string[] => {
@@ -1016,6 +1115,8 @@ export function resolveConfig(config: {
     tokenBrokerSecret: brokerSecret,
     features: configuredFeatures(config),
     oneDriveDeniedPaths: config.oneDriveDeniedPaths,
+    attachmentSaveDirectory: config.attachmentSaveDirectory,
+    maskPrivateFamilyEvents: config.maskPrivateFamilyEvents,
     personalCalendarNames: parseNames(
       config.personalCalendarNames,
       "M365_PERSONAL_CALENDAR_NAMES",

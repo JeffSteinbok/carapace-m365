@@ -341,11 +341,124 @@ describe("outlook_inbox", () => {
 // ---------------------------------------------------------------------------
 
 describe("outlook_search", () => {
-  it("returns search results", async () => {
-    mockHttpsSeq([TOKEN, 200], [MESSAGES, 200]);
+  const endpoint = "https://graph.microsoft.com/v1.0/me/messages";
+  const next = endpoint + "?$skiptoken=next";
+  const empty = '{"value":[]}';
+
+  async function search(params: Record<string, unknown>, ...pages: Array<[string, number]>) {
+    const spy = mockHttpsSeq([TOKEN, 200], ...pages);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_search"].execute("id", { subject: "Hello" })) as { count: number };
-    expect(data.count).toBe(2);
+    const result = resultText(await api.tools.outlook_search.execute("id", params));
+    const urls = spy.mock.calls.slice(1).map(call => String(call[0]));
+    return { result, urls };
+  }
+
+  it("lists recent messages for empty input", async () => {
+    const { result, urls } = await search({}, [MESSAGES, 200]);
+    const url = new URL(urls[0]);
+    expect(url.origin + url.pathname).toBe(endpoint);
+    expect(url.searchParams.get("$top")).toBe("10");
+    expect(url.searchParams.get("$orderby")).toBe("receivedDateTime desc");
+    expect(url.searchParams.has("$filter")).toBe(false);
+    expect(url.searchParams.has("$search")).toBe(false);
+    expect(result.count).toBe(2);
+  });
+
+  it.each([
+    ["intuit", '"intuit"'],
+    ["Blade & Spade", '"Blade & Spade"'],
+    [String.raw`A "quote" \ path`, String.raw`"A \"quote\" \\ path"`],
+  ])("searches subject and body for %s", async (query, phrase) => {
+    const { result, urls } = await search({ query, limit: 3 }, [empty, 200]);
+    const options = new URL(urls[0]).searchParams;
+    expect(options.getAll("$search").map(value => JSON.parse(value))).toEqual([
+      "(subject:" + phrase + " OR body:" + phrase + ")",
+    ]);
+    expect(options.get("$top")).toBe("3");
+    expect(options.has("$orderby")).toBe(false);
+    expect(options.has("$filter")).toBe(false);
+    expect(result).toEqual({ messages: [], count: 0 });
+  });
+
+  it.each([
+    [{ from: "alice@test.com" }, "receivedDateTime ge 0001-01-01T00:00:00Z and from/emailAddress/address eq 'alice@test.com'"],
+    [{ subject: "O'Reilly" }, "receivedDateTime ge 0001-01-01T00:00:00Z and contains(subject,'O''Reilly')"],
+    [{ before: "2026-05-02" }, "receivedDateTime lt 2026-05-03T00:00:00.000Z"],
+    [
+      { since: "2026-05-02", before: "2026-05-02", from: "alice@test.com", subject: "Hello" },
+      "receivedDateTime ge 2026-05-02T00:00:00.000Z and receivedDateTime lt 2026-05-03T00:00:00.000Z"
+        + " and from/emailAddress/address eq 'alice@test.com' and contains(subject,'Hello')",
+    ],
+  ])("builds a date-first OData filter for %j", async (params, filter) => {
+    const { result, urls } = await search(params, [MESSAGES, 200]);
+    const options = new URL(urls[0]).searchParams;
+    expect(options.get("$filter")).toBe(filter);
+    expect(options.get("$orderby")).toBe("receivedDateTime desc");
+    expect(options.has("$search")).toBe(false);
+    expect(result.count).toBe(2);
+  });
+
+  it.each([
+    [{ before: "2026-02-30" }, /valid YYYY-MM-DD/],
+    [{ since: "2026-05-03", before: "2026-05-02" }, /since must be/],
+    [{ limit: 0 }, /limit must be/],
+  ])("rejects invalid arguments %j before authentication", async (params, error) => {
+    const spy = mockHttpsSeq();
+    const { api } = await loadPlugin();
+    expect(resultText(await api.tools.outlook_search.execute("id", params)).error).toMatch(error);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("applies structured filters across full-text pages before limiting", async () => {
+    const matching = {
+      subject: "Re: BLADE & SPADE invoice",
+      from: { emailAddress: { address: "ALICE@test.com" } },
+      receivedDateTime: "2026-05-02T23:59:59Z",
+    };
+    const firstPage = {
+      value: [
+        { ...matching, subject: "Other subject" },
+        { ...matching, from: { emailAddress: { address: "not-alice@test.com" } } },
+        { ...matching, receivedDateTime: "2026-05-01T23:59:59Z" },
+        { ...matching, receivedDateTime: "2026-05-03T00:00:00Z" },
+      ],
+      "@odata.nextLink": next,
+    };
+    const { result, urls } = await search({
+      query: "invoice", from: "alice@test.com", subject: "Blade & Spade",
+      since: "2026-05-02", before: "2026-05-02", limit: 1,
+    }, [JSON.stringify(firstPage), 200], [JSON.stringify({ value: [matching, matching] }), 200]);
+    expect(new URL(urls[0]).searchParams.has("$filter")).toBe(false);
+    expect(urls.slice(1)).toEqual([next]);
+    expect(result.count).toBe(1);
+    expect(result.messages[0].subject).toBe(matching.subject);
+    expect(result.messages[0].received).toBe("2026-05-02");
+  });
+
+  it.each([
+    ["https://other.example/v1.0/me/messages?$skiptoken=next"],
+    ["https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=next"],
+  ])("rejects a continuation outside the mail search route", async (link) => {
+    const { result, urls } = await search({}, [JSON.stringify({ value: [], "@odata.nextLink": link }), 200]);
+    expect(result.error).toMatch(/Invalid Microsoft Graph mail continuation link/);
+    expect(urls).toHaveLength(1);
+  });
+
+  it("rejects a repeated continuation", async () => {
+    const page = JSON.stringify({ value: [], "@odata.nextLink": next });
+    const { result, urls } = await search({}, [page, 200], [page, 200]);
+    expect(result.error).toMatch(/pagination/);
+    expect(urls).toHaveLength(2);
+  });
+
+  it.each([
+    ['{"error":{"code":"InefficientFilter"}}', 400, /HTTP 400/],
+    ['{"error":{"code":"TooManyRequests"}}', 429, /HTTP 429/],
+    ['{"value":{}}', 200, /Invalid Microsoft Graph mail search response/],
+  ])("surfaces Graph failures for %s (HTTP %i)", async (body, status, error) => {
+    const { result } = await search({}, [body, status]);
+    expect(result.error).toMatch(error);
+    expect(result).not.toHaveProperty("count");
   });
 });
 

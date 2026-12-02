@@ -13,7 +13,7 @@ import {
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
 import { DirectTokenStateStore } from "./direct-token-state.js";
-import { calendarContinuationPath, calendarEventPath, GRAPH_BASE } from "./graph-url.js";
+import { calendarContinuationPath, calendarEventPath, continuationPath, GRAPH_BASE } from "./graph-url.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -970,17 +970,90 @@ export async function searchMail(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const limit = params.limit ?? 10;
-  const filters: string[] = [];
-  if (params.from) filters.push(`from/emailAddress/address eq '${esc(String(params.from))}'`);
-  if (params.subject) filters.push(`contains(subject,'${esc(String(params.subject))}')`);
-  if (params.since) filters.push(`receivedDateTime ge ${params.since}T00:00:00Z`);
-  if (params.before) filters.push(`receivedDateTime le ${params.before}T00:00:00Z`);
-  const base = `/me/messages?$top=${limit}&$select=subject,from,receivedDateTime,isRead,bodyPreview&$orderby=receivedDateTime%20desc`;
-  const path = filters.length ? `${base}&$filter=${encodeURIComponent(filters.join(" and "))}` : base;
-  const data = await graphGet(token, path) as { value: Array<Record<string, unknown>> };
-  return { messages: (data.value ?? []).map(m => formatMessage(m, true)), count: data.value?.length ?? 0 };
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    return { error: "limit must be an integer from 1 to 1000" };
+  }
+  const dayStart = (date: string): number => {
+    const ms = Date.parse(date + "T00:00:00Z");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(ms)
+        || new Date(ms).toISOString().slice(0, 10) !== date) {
+      throw new Error("since and before must use valid YYYY-MM-DD dates");
+    }
+    return ms;
+  };
+  const since = params.since === undefined ? undefined : dayStart(params.since);
+  const until = params.before === undefined ? undefined : dayStart(params.before) + 86_400_000;
+  if (since !== undefined && until !== undefined && since >= until) {
+    return { error: "since must be on or before before" };
+  }
+  if (until !== undefined && new Date(until).getUTCFullYear() > 9999) {
+    return { error: "before must be earlier than 9999-12-31" };
+  }
+
+  const query = params.query?.trim();
+  const sender = params.from?.trim();
+  const subject = params.subject;
+  const structured = Boolean(sender || subject || since !== undefined || until !== undefined);
+  const options = new URLSearchParams({
+    $top: String(query && structured ? Math.max(limit, 100) : limit),
+    $select: "subject,from,receivedDateTime,isRead,bodyPreview",
+  });
+  if (query) {
+    const phrase = JSON.stringify(query);
+    options.set("$search", JSON.stringify(`(subject:${phrase} OR body:${phrase})`));
+  } else {
+    // Graph requires the sort property to lead any OData filter.
+    options.set("$orderby", "receivedDateTime desc");
+    const filters: string[] = [];
+    if (since !== undefined) filters.push(`receivedDateTime ge ${new Date(since).toISOString()}`);
+    if (until !== undefined) filters.push(`receivedDateTime lt ${new Date(until).toISOString()}`);
+    if (filters.length === 0 && (sender || subject)) {
+      filters.push("receivedDateTime ge 0001-01-01T00:00:00Z");
+    }
+    if (sender) filters.push(`from/emailAddress/address eq '${esc(sender)}'`);
+    if (subject) filters.push(`contains(subject,'${esc(subject)}')`);
+    if (filters.length) options.set("$filter", filters.join(" and "));
+  }
+
+  const token = await getGraphAccessToken(config, SCOPES.mailRead);
+  const resource = "/me/messages";
+  let path: string | undefined = `${resource}?${options}`;
+  const visited = new Set<string>();
+  const messages: ReturnType<typeof formatMessage>[] = [];
+  while (path && messages.length < limit) {
+    if (visited.has(path) || visited.size >= 50) {
+      throw new Error("Microsoft Graph search pagination limit exceeded");
+    }
+    visited.add(path);
+    const res = await httpGet(`${GRAPH_BASE}${path}`, token);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Microsoft Graph mail search failed (HTTP ${res.status})`);
+    }
+    const page = JSON.parse(res.data) as {
+      value: Array<Record<string, unknown>>;
+      "@odata.nextLink"?: string;
+    };
+    if (!Array.isArray(page.value)) throw new Error("Invalid Microsoft Graph mail search response");
+    for (const message of page.value) {
+      // Graph cannot combine $search and $filter.
+      if (query && structured) {
+        const from = message.from as { emailAddress?: { address?: string } } | undefined;
+        const received = Date.parse(String(message.receivedDateTime));
+        if (sender && from?.emailAddress?.address?.toLowerCase() !== sender.toLowerCase()) continue;
+        if (subject && !String(message.subject ?? "").toLowerCase().includes(subject.toLowerCase())) continue;
+        if (since !== undefined && !(received >= since)) continue;
+        if (until !== undefined && !(received < until)) continue;
+      }
+      messages.push(formatMessage(message, true));
+      if (messages.length === limit) break;
+    }
+    const next: string | undefined = page["@odata.nextLink"];
+    path = messages.length < limit && next
+      ? continuationPath(next, resource, "Invalid Microsoft Graph mail continuation link")
+      : undefined;
+  }
+  return { messages, count: messages.length };
 }
 
 export async function readMessage(

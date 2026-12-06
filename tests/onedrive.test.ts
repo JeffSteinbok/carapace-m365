@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -73,6 +73,7 @@ async function loadTools(denied?: string[], localFileRoots?: string[]) {
 
 beforeEach(() => {
   rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { recursive: true });
   delete process.env.M365_CLIENT_ID;
   delete process.env.M365_CLIENT_SECRET;
   delete process.env.M365_REFRESH_TOKEN;
@@ -145,20 +146,45 @@ describe("OneDrive tools", () => {
     writeFileSync(output, "existing");
     const tools = await loadTools();
 
-    const refused = resultText(await tools.onedrive_download.execute("id", {
+    const refused = resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", {
       item_id: "item-1",
       output_path: output,
     }));
     expect(refused.error).toContain("already exists");
 
     mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 200], [Buffer.from("downloaded"), 200]);
-    const saved = resultText(await tools.onedrive_download.execute("id", {
+    const saved = resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", {
       item_id: "item-1",
       output_path: output,
       overwrite: true,
     }));
     expect(saved.ok).toBe(true);
     expect(existsSync(output)).toBe(true);
+  });
+
+  it("refuses downloads outside the roots and through symlinks or hardlinks", async () => {
+    const workspace = join(scratch, "workspace");
+    mkdirSync(workspace);
+    const outside = join(scratch, "outside.txt");
+    writeFileSync(outside, "original");
+    symlinkSync(scratch, join(workspace, "linked-dir"));
+    symlinkSync(outside, join(workspace, "linked-file"));
+    linkSync(outside, join(workspace, "hardlinked-file"));
+    const tools = await loadTools(undefined, [scratch]);
+    const download = tools.onedrive_download({ workspaceDir: workspace });
+    const { spy } = mockHttpsSeq();
+    for (const output_path of [
+      outside, join(scratch, "new.txt"), "../new.txt", ".hidden", "linked-dir/outside.txt",
+      "linked-file", "hardlinked-file",
+    ]) {
+      expect(resultText(await download.execute("id", { item_id: ITEM.id, output_path, overwrite: true })).error)
+        .toContain("allowed directory");
+    }
+    expect(resultText(await tools.onedrive_download.execute("id", { item_id: ITEM.id, output_path: outside })).error)
+      .toContain("agent workspace");
+    expect(spy).not.toHaveBeenCalled();
+    expect(readFileSync(outside, "utf8")).toBe("original");
+    expect(existsSync(join(scratch, "new.txt"))).toBe(false);
   });
 
   it("uploads a small file and refuses remote overwrite by default", async () => {
@@ -279,7 +305,7 @@ describe("OneDrive exclusion policy", () => {
   it.each(["onedrive_metadata", "onedrive_read", "onedrive_download", "onedrive_list"])("blocks denied descendants via IDs in %s", async name => {
     const { spy } = mockHttpsSeq([TOKEN, 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools[name].execute("id", { item_id: "item-1", output_path: join(scratch, "secret.txt") }));
+    const result = resultText(await tools[name]({ workspaceDir: scratch }).execute("id", { item_id: "item-1", output_path: join(scratch, "secret.txt") }));
     expect(result.error).toContain("denied");
     expect(spy.mock.calls.some(c => String(c[0]).endsWith("/content"))).toBe(false);
     expect(existsSync(join(scratch, "secret.txt"))).toBe(false);
@@ -338,7 +364,7 @@ describe("OneDrive exclusion policy", () => {
   it("rechecks policy after downloading and refuses a file moved into exclusions", async () => {
     mockHttpsSeq([TOKEN, 200], ...allowed(), ["hello", 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools.onedrive_download.execute("id", { item_id: ITEM.id, output_path: join(scratch, "moved.txt") })).error).toContain("denied");
+    expect(resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", { item_id: ITEM.id, output_path: join(scratch, "moved.txt") })).error).toContain("denied");
     expect(existsSync(join(scratch, "moved.txt"))).toBe(false);
   });
 
@@ -363,7 +389,7 @@ describe("OneDrive bounded reads and pagination", () => {
   it("downloads a path through a correctly formed ID content URL", async () => {
     const { spy } = mockHttpsSeq([TOKEN, 200], json(ITEM), ["hello", 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_download.execute("id", { path: "Report.txt", output_path: join(scratch, "path.txt") })).ok).toBe(true);
+    expect(resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", { path: "Report.txt", output_path: join(scratch, "path.txt") })).ok).toBe(true);
     expect(String(spy.mock.calls[2][0])).toMatch(/items\/item-1\/content$/);
   });
 

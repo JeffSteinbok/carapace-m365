@@ -1,9 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import https from "node:https";
-import { readLocalFile } from "./local-file.js";
-import { basename, dirname, resolve } from "node:path";
+import { prepareLocalDownload, readLocalFile } from "./local-file.js";
+import { basename } from "node:path";
 import {
   getGraphAccessToken,
   type OutlookConfig,
@@ -423,15 +421,17 @@ export async function readOneDriveFile(config: OutlookConfig, params: DriveAddre
   return { id: item.id, name: item.name, content, offset, total_chars: text.length, next_offset: next < text.length ? next : null };
 }
 
-export async function downloadOneDriveFile(config: OutlookConfig, params: DriveAddress & { output_path: string; overwrite?: boolean }): Promise<unknown> {
+export async function downloadOneDriveFile(
+  config: OutlookConfig,
+  params: DriveAddress & { output_path: string; overwrite?: boolean },
+  workspaceDir?: string,
+): Promise<unknown> {
   validateAddress(params, false);
   const outputPath = params.output_path?.trim();
   if (!outputPath) return { error: "output_path is required" };
-  const destination = resolve(outputPath);
-  if (existsSync(destination) && !params.overwrite) return { error: `Local file already exists: ${destination}. Set overwrite=true to replace it.` };
+  const { destination, write } = await prepareLocalDownload(outputPath, workspaceDir, params.overwrite === true);
   const { body } = await fileContent(config, params, ONEDRIVE_DOWNLOAD_LIMIT);
-  await mkdir(dirname(destination), { recursive: true });
-  await writeFile(destination, body, { flag: params.overwrite ? "w" : "wx" });
+  await write(body);
   return { ok: true, path: destination, size: body.length };
 }
 

@@ -819,12 +819,12 @@ const createBaseEntry = definePlugin({
       parameters: Type.Object({
         item_id: Type.Optional(Type.String({ description: "OneDrive file item ID. Mutually exclusive with path." })),
         path: Type.Optional(Type.String({ description: "OneDrive file path relative to the drive root." })),
-        output_path: Type.String({ description: "Local destination file path." }),
+        output_path: Type.String({ description: "Local destination file path in an existing workspace or media directory." }),
         overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing local file (default false)." })),
       }),
-      async execute(params, config) {
+      async execute(params, config, ctx) {
         try {
-          return await downloadOneDriveFile(resolveConfig(config), params);
+          return await downloadOneDriveFile(resolveConfig(config), params, ctx?.workspaceDir);
         } catch (e) {
           return { error: (e as Error).message };
         }

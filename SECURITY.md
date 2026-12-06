@@ -51,3 +51,9 @@ directories on the default or mapped account. Keep those directories limited
 to files that the account's agents may share. Source paths must stay inside an
 allowed root, including after resolving symlinks. Dotfiles, hidden directory
 components, and OpenClaw state outside the media directory are excluded.
+
+OneDrive downloads require an existing destination directory in the agent
+workspace or OpenClaw media directory. The download tool refuses symbolic
+links and replaces an existing regular file only with `overwrite: true`.
+Files with multiple hard links are excluded when reading or replacing local
+files.

@@ -6,6 +6,8 @@ import {
   ACCESS_CONFIG_SCHEMA,
   checkAccess,
   definePlugin,
+  secretInputSchema,
+  type ResolvedPluginConfig,
   isAccessControlled,
   type AccessConfig,
   type AccessOp,
@@ -87,7 +89,7 @@ const accountSchema = Type.Object({
   ...destructiveOperationConfig,
   agents: Type.Array(Type.String(), { minItems: 1 }),
   tokenBrokerUrl: Type.String({ minLength: 1 }),
-  tokenBrokerSecret: Type.String({ minLength: 1 }),
+  tokenBrokerSecret: secretInputSchema(Type.String({ minLength: 1 })),
   features: Type.Array(Type.String()),
   familyCalendarNames: Type.Optional(Type.Array(Type.String())),
   maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
@@ -100,17 +102,18 @@ const createBaseEntry = definePlugin({
   name: "Microsoft 365",
   description: packageJson.description,
 
+  configContracts: { secretInputs: { paths: [{ path: "clientSecret" }, { path: "refreshToken" }, { path: "tokenBrokerSecret" }, { path: "accounts.*.tokenBrokerSecret" }] } },
   configSchema: Type.Object({
     ...destructiveOperationConfig,
     accounts: Type.Optional(Type.Record(Type.String(), accountSchema)),
     defaultAgents: Type.Optional(Type.Array(Type.String(), { uniqueItems: true })),
     clientId: Type.Optional(Type.String({ description: "Microsoft OAuth client ID" })),
-    clientSecret: Type.Optional(Type.String({ description: "Microsoft OAuth client secret" })),
-    refreshToken: Type.Optional(Type.String({ description: "Microsoft OAuth refresh token" })),
+    clientSecret: Type.Optional(secretInputSchema(Type.String({ description: "Microsoft OAuth client secret" }))),
+    refreshToken: Type.Optional(secretInputSchema(Type.String({ description: "Microsoft OAuth refresh token" }))),
     directTokenStatePath: Type.Optional(Type.String({ description: "Direct-mode refresh-token state path" })),
     tenant: Type.Optional(Type.String({ description: "Microsoft OAuth tenant (default: consumers)" })),
     tokenBrokerUrl: Type.Optional(Type.String({ description: "Authoritative Microsoft 365 token broker URL" })),
-    tokenBrokerSecret: Type.Optional(Type.String({ description: "Bearer secret used to authenticate to the token broker" })),
+    tokenBrokerSecret: Type.Optional(secretInputSchema(Type.String({ description: "Bearer secret used to authenticate to the token broker" }))),
     features: Type.Optional(
       Type.Array(Type.String(), {
         description: "Microsoft 365 features to register. OneDrive requires explicit enablement.",
@@ -964,7 +967,7 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
   return parseM365Features(envFeatures || undefined);
 }
 
-type MappedAccount = import("@sinclair/typebox").Static<typeof accountSchema>;
+type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
 
 function selectAccount(
   config: { accounts?: Record<string, MappedAccount>; defaultAgents?: string[] },

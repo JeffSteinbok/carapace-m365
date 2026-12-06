@@ -29,7 +29,7 @@ function mockHttpsSeq(...responses: Array<[string, number]>) {
   return spy;
 }
 
-interface ToolDef { name: string; parameters: { properties: Record<string, unknown> }; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> }
+interface ToolDef { (ctx: { workspaceDir: string }): ToolDef; name: string; parameters: { properties: Record<string, unknown> }; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> }
 function makeApi(pluginConfig: Record<string, unknown> = {}) {
   const tools: Record<string, ToolDef> = {};
   return { pluginConfig, registerTool(t: unknown) { tools[(t as ToolDef).name] = t as ToolDef; }, tools };
@@ -493,6 +493,27 @@ describe("outlook_read", () => {
 // ---------------------------------------------------------------------------
 
 describe("outlook_send", () => {
+  it.each(["outlook_send", "outlook_save_draft"])("%s requires a workspace for local attachments", async (name) => {
+    const workspace = resolve("tests", "outlook-file-test-state");
+    mkdirSync(workspace, { recursive: true });
+    const source = resolve(workspace, "attachment.txt");
+    writeFileSync(source, "attachment");
+    const { api } = await loadPlugin();
+    const params = { to: "reader@example.com", subject: "Attachment", body: "See attached.", attachment: [source] };
+    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "draft-id" }), 200]);
+    try {
+      const tool = api.tools[name];
+      expect(resultText(await tool.execute("id", params)).error).toContain("agent workspace");
+      expect(resultText(await tool({ workspaceDir: workspace }).execute("id", {
+        ...params, attachment: ["../outside.txt"],
+      })).error).toContain("allowed directory");
+      expect(spy).not.toHaveBeenCalled();
+      expect(resultText(await tool({ workspaceDir: workspace }).execute("id", params)).ok).toBe(true);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("returns error when to missing", async () => {
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["outlook_send"].execute("id", { subject: "Hi", body: "Test" }));

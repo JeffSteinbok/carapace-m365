@@ -1,7 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import https from "node:https";
+import { readLocalFile } from "./local-file.js";
 import { basename, dirname, resolve } from "node:path";
 import {
   getGraphAccessToken,
@@ -441,20 +442,14 @@ export async function uploadOneDriveFile(
     name?: string;
     overwrite?: boolean;
   },
+  workspaceDir?: string,
 ): Promise<unknown> {
   assertWritesAllowed(config);
   validateParent(params);
   const localPath = params.local_path?.trim();
   if (!localPath) return { error: "local_path is required" };
-  const source = resolve(localPath);
-  const fileStat = await stat(source);
-  if (!fileStat.isFile()) return { error: `local_path is not a file: ${source}` };
-  if (fileStat.size > ONEDRIVE_SIMPLE_UPLOAD_LIMIT) {
-    return {
-      error: `File is ${fileStat.size} bytes; the simple upload limit is ${ONEDRIVE_SIMPLE_UPLOAD_LIMIT} bytes`,
-    };
-  }
-  const name = params.name?.trim() || basename(source);
+  const body = await readLocalFile(localPath, workspaceDir, config.localFileRoots, ONEDRIVE_SIMPLE_UPLOAD_LIMIT);
+  const name = params.name?.trim() || basename(localPath);
   const destinationPath = childItemPath(params, name);
   const token = await getGraphAccessToken(config, FILES_WRITE);
   if (!params.overwrite) {
@@ -464,7 +459,6 @@ export async function uploadOneDriveFile(
     }
     if (existing.status !== 404) throw graphError(existing);
   }
-  const body = await readFile(source);
   const response = await request(
     "PUT",
     `${GRAPH_BASE}${destinationPath}:/content`,

@@ -42,3 +42,12 @@ absolute directory. The tool pins its canonical path for each call. Keep
 that directory and its ancestors under operator control and use a different directory for each account. The tool stages each attachment privately, then publishes the complete file
 under a new name with owner-only permissions where supported. Existing files and
 symlinks at the destination name are skipped.
+
+Outlook send and draft attachments and OneDrive uploads require an existing
+workspace from the calling agent's OpenClaw context. Relative paths start at
+that workspace. The workspace and `~/.openclaw/media` are the default source
+directories. Set `localFileRoots` to an array of additional absolute source
+directories on the default or mapped account. Keep those directories limited
+to files that the account's agents may share. Source paths must stay inside an
+allowed root, including after resolving symlinks. Dotfiles, hidden directory
+components, and OpenClaw state outside the media directory are excluded.

@@ -1,21 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import https from "node:https";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 interface ToolDef {
+  (ctx: { workspaceDir: string }): ToolDef;
   name: string;
   execute: (id: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
-const scratch = resolve("tests", ".onedrive-test");
+const scratch = resolve("tests", "onedrive-test-state");
 let tokenSequence = 0;
 
-function makeApi(oneDriveDeniedPaths?: string[]) {
+function makeApi(oneDriveDeniedPaths?: string[], localFileRoots?: string[]) {
   const tools: Record<string, ToolDef> = {};
   return {
-    pluginConfig: { features: ["onedrive-write"], oneDriveDeniedPaths },
+    pluginConfig: { features: ["onedrive-write"], oneDriveDeniedPaths, localFileRoots },
     registerTool(tool: unknown) {
       tools[(tool as ToolDef).name] = tool as ToolDef;
     },
@@ -62,9 +64,9 @@ function mockHttpsSeq(...responses: Array<[string | Buffer, number, Record<strin
   return { spy, writtenBodies };
 }
 
-async function loadTools(denied?: string[]) {
+async function loadTools(denied?: string[], localFileRoots?: string[]) {
   const { createEntry } = await import("../src/index.js");
-  const api = makeApi(denied);
+  const api = makeApi(denied, localFileRoots);
   createEntry().register(api);
   return api.tools;
 }
@@ -169,13 +171,60 @@ describe("OneDrive tools", () => {
       [JSON.stringify(ITEM), 201],
     );
     const tools = await loadTools();
-    const uploaded = resultText(await tools.onedrive_upload.execute("id", {
-      local_path: source,
+    const uploaded = resultText(await tools.onedrive_upload({ workspaceDir: scratch }).execute("id", {
+      local_path: "upload.txt",
       parent_path: "Documents",
     }));
 
     expect(uploaded.ok).toBe(true);
     expect((uploaded.item as Record<string, unknown>).id).toBe("item-1");
+  });
+
+  it("refuses disallowed local files before contacting Graph", async () => {
+    const workspace = join(scratch, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(scratch, "outside.txt"), "outside");
+    writeFileSync(join(workspace, ".hidden"), "hidden");
+    writeFileSync(join(workspace, "allowed.txt"), "allowed");
+    symlinkSync(join(scratch, "outside.txt"), join(workspace, "link.txt"));
+    symlinkSync(join(workspace, ".hidden"), join(workspace, "hidden-link.txt"));
+    const { spy } = mockHttpsSeq();
+    const tools = await loadTools();
+    const upload = tools.onedrive_upload({ workspaceDir: workspace });
+    for (const local_path of ["../outside.txt", "link.txt", ".hidden", "hidden-link.txt", join(homedir(), ".openclaw", ".env")]) {
+      expect(resultText(await upload.execute("id", { local_path })).error).toContain("allowed directory");
+    }
+    expect(resultText(await tools.onedrive_upload.execute("id", { local_path: join(workspace, "allowed.txt") })).error)
+      .toContain("agent workspace");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("allows media and configured roots while protecting OpenClaw state", async () => {
+    const home = join(scratch, "home");
+    const state = join(home, ".openclaw");
+    const media = join(state, "media");
+    const workspace = join(scratch, "workspace");
+    const exportsDir = join(scratch, "exports");
+    for (const dir of [media, workspace, exportsDir]) mkdirSync(dir, { recursive: true });
+    const mediaFile = join(media, "media.txt");
+    const exportFile = join(exportsDir, "export.txt");
+    const stateFile = join(state, "settings.json");
+    for (const path of [mediaFile, exportFile, stateFile]) writeFileSync(path, "contents");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    try {
+      const tools = await loadTools(undefined, [exportsDir, state]);
+      const upload = tools.onedrive_upload({ workspaceDir: workspace });
+      const { spy } = mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 201], [JSON.stringify(ITEM), 201]);
+      expect(resultText(await upload.execute("id", { local_path: stateFile, overwrite: true })).error)
+        .toContain("allowed directory");
+      expect(spy).not.toHaveBeenCalled();
+      for (const local_path of [mediaFile, exportFile]) {
+        expect(resultText(await upload.execute("id", { local_path, overwrite: true })).ok).toBe(true);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("creates, moves, renames, and deletes items", async () => {

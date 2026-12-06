@@ -76,6 +76,12 @@ import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
  */
 export const DEFAULT_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
 
+const fileSourceConfig = {
+  localFileRoots: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
+    description: "Additional absolute directories allowed as local file sources for Outlook attachments and OneDrive uploads.",
+  })),
+};
+
 const destructiveOperationConfig = {
   allowCalendarDeletion: Type.Optional(Type.Boolean({
     description: "Allow this account to delete or cancel calendar events. Defaults to false.",
@@ -87,6 +93,7 @@ const destructiveOperationConfig = {
 
 const accountSchema = Type.Object({
   ...destructiveOperationConfig,
+  ...fileSourceConfig,
   agents: Type.Array(Type.String(), { minItems: 1 }),
   tokenBrokerUrl: Type.String({ minLength: 1 }),
   tokenBrokerSecret: secretInputSchema(Type.String({ minLength: 1 })),
@@ -105,6 +112,7 @@ const createBaseEntry = definePlugin({
   configContracts: { secretInputs: { paths: [{ path: "clientSecret" }, { path: "refreshToken" }, { path: "tokenBrokerSecret" }, { path: "accounts.*.tokenBrokerSecret" }] } },
   configSchema: Type.Object({
     ...destructiveOperationConfig,
+    ...fileSourceConfig,
     accounts: Type.Optional(Type.Record(Type.String(), accountSchema)),
     defaultAgents: Type.Optional(Type.Array(Type.String(), { uniqueItems: true })),
     clientId: Type.Optional(Type.String({ description: "Microsoft OAuth client ID" })),
@@ -223,13 +231,13 @@ const createBaseEntry = definePlugin({
         subject: Type.Optional(Type.String({ description: "Email subject line." })),
         body: Type.Optional(Type.String({ description: "Plain-text email body." })),
         cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipient email address(es)." })),
-        attachment: Type.Optional(Type.Array(Type.String(), { description: "File path(s) to attach." })),
+        attachment: Type.Optional(Type.Array(Type.String(), { description: "Local file paths to attach. Relative paths start at the agent workspace." })),
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (for threading)." })),
         signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
       }),
-      async execute(params, config) {
+      async execute(params, config, ctx) {
         try {
-          return await saveDraft(resolveConfig(config), params);
+          return await saveDraft(resolveConfig(config), params, ctx?.workspaceDir);
         } catch (e) {
           return { error: (e as Error).message };
         }
@@ -245,14 +253,14 @@ const createBaseEntry = definePlugin({
         subject: Type.String({ description: "Email subject line." }),
         body: Type.String({ description: "Plain-text email body." }),
         cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipient email address(es)." })),
-        attachment: Type.Optional(Type.Array(Type.String(), { description: "File path(s) to attach." })),
+        attachment: Type.Optional(Type.Array(Type.String(), { description: "Local file paths to attach. Relative paths start at the agent workspace." })),
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (enables threading). Include angle brackets, e.g. <abc@mail.example.com>." })),
         references: Type.Optional(Type.String({ description: "Space-separated list of Message-IDs for the full thread References header." })),
         signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
       }),
-      async execute(params, config) {
+      async execute(params, config, ctx) {
         try {
-          return await sendMessage(resolveConfig(config), params);
+          return await sendMessage(resolveConfig(config), params, ctx?.workspaceDir);
         } catch (e) {
           return { error: (e as Error).message };
         }
@@ -828,15 +836,15 @@ const createBaseEntry = definePlugin({
       label: "OneDrive Upload",
       description: "Upload a local file up to 4 MiB to OneDrive.",
       parameters: Type.Object({
-        local_path: Type.String({ description: "Local file path to upload." }),
+        local_path: Type.String({ description: "Local file path to upload. Relative paths start at the agent workspace." }),
         name: Type.Optional(Type.String({ description: "Remote file name. Defaults to the local basename." })),
         parent_id: Type.Optional(Type.String({ description: "Destination folder item ID. Mutually exclusive with parent_path." })),
         parent_path: Type.Optional(Type.String({ description: "Destination folder path relative to root. Omit for root." })),
         overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing remote file (default false)." })),
       }),
-      async execute(params, config) {
+      async execute(params, config, ctx) {
         try {
-          return await uploadOneDriveFile(resolveConfig(config), params);
+          return await uploadOneDriveFile(resolveConfig(config), params, ctx?.workspaceDir);
         } catch (e) {
           return { error: (e as Error).message };
         }
@@ -1092,6 +1100,7 @@ export function resolveConfig(config: {
   features?: string[];
   oneDriveDeniedPaths?: string[];
   attachmentSaveDirectory?: string;
+  localFileRoots?: string[];
   personalCalendarNames?: string[];
   familyCalendarNames?: string[];
   maskPrivateFamilyEvents?: boolean;
@@ -1119,6 +1128,7 @@ export function resolveConfig(config: {
     features: configuredFeatures(config),
     oneDriveDeniedPaths: config.oneDriveDeniedPaths,
     attachmentSaveDirectory: config.attachmentSaveDirectory,
+    localFileRoots: config.localFileRoots,
     maskPrivateFamilyEvents: config.maskPrivateFamilyEvents,
     personalCalendarNames: parseNames(
       config.personalCalendarNames,

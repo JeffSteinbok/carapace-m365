@@ -6,6 +6,8 @@
  */
 
 import https from "node:https";
+import { basename } from "node:path";
+import { readLocalFile } from "./local-file.js";
 import { createHash } from "node:crypto";
 import {
   GraphTokenManager,
@@ -30,6 +32,7 @@ export interface OutlookCalendarConfig {
   features: string[];
   oneDriveDeniedPaths?: string[];
   attachmentSaveDirectory?: string;
+  localFileRoots?: string[];
   personalCalendarNames: string[];
   familyCalendarNames: string[];
   maskPrivateFamilyEvents?: boolean;
@@ -1157,6 +1160,23 @@ export async function saveAttachments(
 // Send / Reply / Forward / Move / Flag handlers
 // ---------------------------------------------------------------------------
 
+async function readMessageAttachments(
+  paths: string[],
+  config: OutlookMailConfig,
+  workspaceDir: string | undefined,
+): Promise<Array<Record<string, unknown>>> {
+  const attachments: Array<Record<string, unknown>> = [];
+  for (const path of paths) {
+    const data = await readLocalFile(path, workspaceDir, config.localFileRoots);
+    attachments.push({
+      "@odata.type": "#microsoft.graph.fileAttachment",
+      name: basename(path),
+      contentBytes: data.toString("base64"),
+    });
+  }
+  return attachments;
+}
+
 export async function saveDraft(
   config: OutlookMailConfig,
   params: {
@@ -1168,10 +1188,10 @@ export async function saveDraft(
     attachment?: string[];
     in_reply_to?: string;
   },
+  workspaceDir?: string,
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const token = await getGraphAccessToken(config, SCOPES.mailWrite);
 
   const toList = params.to ? (Array.isArray(params.to) ? params.to : [params.to]) : [];
   const bodyText = params.signature ? `${params.body ?? ""}\n\n${params.signature}` : (params.body ?? "");
@@ -1190,20 +1210,10 @@ export async function saveDraft(
     message.internetMessageHeaders = [{ name: "In-Reply-To", value: params.in_reply_to }];
   }
   if (params.attachment?.length) {
-    const { readFile } = await import("node:fs/promises");
-    const { basename } = await import("node:path");
-    const attachments: Array<Record<string, unknown>> = [];
-    for (const filepath of params.attachment) {
-      const data = await readFile(filepath);
-      attachments.push({
-        "@odata.type": "#microsoft.graph.fileAttachment",
-        name: basename(filepath),
-        contentBytes: data.toString("base64"),
-      });
-    }
-    message.attachments = attachments;
+    message.attachments = await readMessageAttachments(params.attachment, config, workspaceDir);
   }
 
+  const token = await getGraphAccessToken(config, SCOPES.mailWrite);
   const res = await graphPost(token, "/me/messages", message) as Record<string, unknown>;
   if (res.error) return { error: JSON.stringify(res.error) };
   return { ok: true, draft_id: res.id, message: `✓ Draft saved: ${params.subject ?? "(no subject)"}` };
@@ -1221,6 +1231,7 @@ export async function sendMessage(
     in_reply_to?: string;
     references?: string;
   },
+  workspaceDir?: string,
 ): Promise<unknown> {
   if (!params.subject?.trim()) return { error: "subject is required" };
   if (!params.body?.trim()) return { error: "body is required" };
@@ -1229,7 +1240,6 @@ export async function sendMessage(
   if (!toList.length || !toList.some((address) => address?.trim())) return { error: "to is required" };
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const token = await getGraphAccessToken(config, SCOPES.mailSend);
 
   const bodyText = params.signature ? `${params.body}\n\n${params.signature}` : params.body;
   const message: Record<string, unknown> = {
@@ -1245,20 +1255,10 @@ export async function sendMessage(
   }
 
   if (params.attachment?.length) {
-    const { readFile } = await import("node:fs/promises");
-    const { basename } = await import("node:path");
-    const attachments: Array<Record<string, unknown>> = [];
-    for (const filepath of params.attachment) {
-      const data = await readFile(filepath);
-      attachments.push({
-        "@odata.type": "#microsoft.graph.fileAttachment",
-        name: basename(filepath),
-        contentBytes: data.toString("base64"),
-      });
-    }
-    message.attachments = attachments;
+    message.attachments = await readMessageAttachments(params.attachment, config, workspaceDir);
   }
 
+  const token = await getGraphAccessToken(config, SCOPES.mailSend);
   const sendRes = await graphPost(token, "/me/sendMail", {
     message,
     saveToSentItems: true,

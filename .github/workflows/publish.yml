@@ -62,7 +62,7 @@ jobs:
         run: |
           commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
           test "$commit" = "$GITHUB_SHA"
-          npm publish --access public --tag "$CHANNEL"
+          npm publish --access public --provenance --tag "$CHANNEL"
 
   # ClawHub accepts trusted-publisher OIDC claims from workflow_dispatch.
   clawhub:

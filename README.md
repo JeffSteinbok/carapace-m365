@@ -570,3 +570,9 @@ additional read-only mailbox called `shared` in the broker account file:
 
 Use `M365_SHARED_BROKER_SECRET` as the service account's `brokerSecretEnv`
 and list `shared-assistant` in its `allowedAgents` if its rules route to that agent.
+
+## Releasing
+
+Merge the version change in a PR, then run the **Release** workflow from
+`main`. It runs CI and creates a draft GitHub release pointing at that commit.
+Review the draft notes and publish the release to trigger **Publish package**.

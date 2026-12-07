@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { MailEnvelope } from "carapace-mail-runtime";
 import type { GraphClient } from "../src/graph.js";
@@ -46,6 +46,21 @@ describe("OutlookProviderClient", () => {
     });
     expect(saved).toEqual(["body.html", "scan-1.jpg"]);
     expect(existsSync(join(scratch, "scan-1.jpg"))).toBe(true);
+  });
+
+  it("keeps the body and attachments when Graph repeats a filename", async () => {
+    const attachments = ["scan.jpg", "scan.jpg", "body.html"].map((name, id) => ({
+      id: String(id),
+      name,
+      contentBytes: Buffer.from(String(id)).toString("base64"),
+    }));
+    const client = { fetchAttachments: async () => attachments } as unknown as GraphClient;
+    const provider = new OutlookProviderClient(client, () => {});
+    const saved = await provider.downloadAttachments(envelope, scratch, { include_body_html: true });
+    expect(saved).toEqual(["body.html", "scan.jpg", "scan-2.jpg", "body-2.html"]);
+    expect(saved.map((name) => readFileSync(join(scratch, name), "utf8"))).toEqual([
+      envelope.body_html, "0", "1", "2",
+    ]);
   });
 
   it("lists inline attachments when Graph reports hasAttachments=false", async () => {

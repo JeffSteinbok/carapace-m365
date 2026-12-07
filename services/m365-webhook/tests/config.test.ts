@@ -2,7 +2,7 @@ import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadServiceConfig } from "../src/config.js";
+import { loadRuntimeConfig, loadServiceConfig } from "../src/config.js";
 
 let scratch: string;
 
@@ -48,6 +48,22 @@ describe("multi-account service config", () => {
     const [first, second] = load();
     expect(first?.mailStorePath).toBe(join(scratch, "legacy.sqlite"));
     expect(second?.mailStorePath).toBeUndefined();
+  });
+
+  it("warns when prompt_email specifies an unsupported reply route", () => {
+    const path = join(scratch, "rules.json");
+    const config = {
+      mail_rules: [{ actions: ["prompt_email", {
+        name: "prompt_email",
+        params: { reply_to: "fixture-recipient" },
+      }] }],
+    };
+    const logger = vi.fn();
+    writeFileSync(path, JSON.stringify(config));
+    expect(loadRuntimeConfig(path, logger)).toEqual(config);
+    expect(logger).toHaveBeenCalledExactlyOnceWith(
+      "Ignoring prompt_email reply_channel/reply_to. Agent replies use the account notification route.",
+    );
   });
 
   it("requires an explicit agent allowlist", () => {

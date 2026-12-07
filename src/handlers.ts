@@ -69,55 +69,44 @@ function taskReadScopes(config: OutlookCalendarConfig): readonly string[] {
 // ---------------------------------------------------------------------------
 
 function httpGet(url: string, token: string, extraHeaders: Record<string, string> = {}): Promise<{ status: number; data: string }> {
-  return new Promise((resolve, reject) => {
-    const req = https.request(url, { method: "GET", headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...extraHeaders }, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, data }));
-    });
-    req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); }); req.end();
-  });
+  return httpRequest("GET", url, token, undefined, extraHeaders);
+}
+
+function httpPostJson(url: string, token: string, body: string): Promise<{ status: number; data: string }> {
+  return httpRequest("POST", url, token, body);
 }
 
 function httpRequest(
-  method: "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   url: string,
   token: string,
   body?: string,
+  extraHeaders: Record<string, string> = {},
 ): Promise<{ status: number; data: string }> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
+      ...extraHeaders,
     };
-    if (body) {
+    if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(Buffer.byteLength(body));
     }
-    const req = https.request(url, { method, headers, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, data }));
+    const req = https.request(url, { method, headers, timeout: 30_000 }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve({
+        status: res.statusCode ?? 0,
+        data: Buffer.concat(chunks).toString("utf8"),
+      }));
     });
-    req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
-    if (body) req.write(body);
-    req.end();
-  });
-}
-
-function httpPostJson(
-  url: string,
-  token: string,
-  body: string,
-): Promise<{ status: number; data: string }> {
-  return new Promise((resolve, reject) => {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(body)),
-    };
-    const req = https.request(url, { method: "POST", headers, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, data }));
+    req.on("error", reject);
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("timeout"));
     });
-    req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
-    req.write(body);
+    if (body !== undefined) req.write(body);
     req.end();
   });
 }
@@ -202,22 +191,6 @@ export async function getGraphAccessToken(
   return getTokenManager(config).getAccessToken(scopes);
 }
 
-function httpPatch(url: string, body: string, token: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const headers: Record<string, string | number> = {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "Content-Length": Buffer.byteLength(body),
-    };
-    const req = https.request(url, { method: "PATCH", headers: headers as Record<string, string>, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve(data));
-    });
-    req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
-    req.write(body); req.end();
-  });
-}
-
 async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}): Promise<unknown> {
   const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders);
   return JSON.parse(res.data);
@@ -261,9 +234,9 @@ async function graphPost(token: string, path: string, body: unknown): Promise<un
 
 async function graphPatch(token: string, path: string, body: unknown): Promise<unknown> {
   const bodyStr = JSON.stringify(body);
-  const res = await httpPatch(`${GRAPH_BASE}${path}`, bodyStr, token);
-  if (!res || res.trim() === "") return { success: true };
-  return JSON.parse(res);
+  const { data } = await httpRequest("PATCH", `${GRAPH_BASE}${path}`, token, bodyStr);
+  if (!data || data.trim() === "") return { success: true };
+  return JSON.parse(data);
 }
 
 function esc(s: string): string { return s.replace(/'/g, "''"); }

@@ -14,6 +14,9 @@ Normal shutdown deliberately does **not** delete a valid Graph subscription.
 
 ## Build and run
 
+CI runs on Node 24 with TypeScript 7 and Vitest 5. The optional SQLite mail
+cache requires Node 22.5 or newer.
+
 From the `carapace-m365` repository root:
 
 ```bash
@@ -36,7 +39,7 @@ node services/m365-webhook/dist/index.js
 | `M365_TOKEN_BROKER_PORT` | `18790` | Shared broker/webhook port |
 | `M365_TOKEN_BROKER_PATH` | `/token` | Token endpoint path |
 | `M365_WEBHOOK_PORT` | `18790` | Shared broker/webhook port fallback |
-| `M365_WEBHOOK_PATH` | `/m365/webhook` | Local Graph webhook path |
+| `M365_WEBHOOK_PATH` | `/m365/webhook` | Local Graph webhook path. The service also accepts Graph POST requests on `/`. |
 | `M365_WEBHOOK_URL` | — | Required public HTTPS notification URL |
 | `M365_WEBHOOK_CLIENT_STATE` | — | Required Graph notification validation secret |
 | `M365_WEBHOOK_STATE_PATH` | `~/.openclaw/state/m365-webhook.json` | Token/subscription state |
@@ -49,6 +52,8 @@ Notifications and agent replies both go to `NOTIFY_CHANNEL`/`NOTIFY_TARGET`. A
 rule action that hands an email to an agent (`prompt_email`) runs
 `openclaw agent --deliver` with `--reply-channel` and `--reply-to` set to these,
 so it works for a dedicated agent with no channel bindings of its own.
+The webhook uses the account notification route for all `prompt_email` rules
+and logs a warning on config load if a rule sets `reply_channel` or `reply_to`.
 
 Use long independently generated values for `M365_TOKEN_BROKER_SECRET` and
 `M365_WEBHOOK_CLIENT_STATE`. Neither is logged.
@@ -131,7 +136,11 @@ State JSON contains:
 ```
 
 Writes use a same-directory temporary file and atomic rename. The service
-requests mode `0600` for files and `0700` for directories where supported.
+requests mode `0600` for state files and `0700` for newly created directories
+where supported. If `M365_MAIL_STORE_PATH` enables the optional SQLite cache,
+the service restricts the database and its SQLite sidecar files to `0600` on
+startup and creates missing parent directories with mode `0700`. Cached
+messages are retained indefinitely.
 The service never logs `clientState`. A changed notification URL or client
 state causes the old subscription to be removed best-effort and replaced.
 

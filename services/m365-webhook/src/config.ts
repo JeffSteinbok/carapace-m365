@@ -5,6 +5,7 @@ import {
   parseM365Features,
   type M365Feature,
 } from "@carapace/m365-graph-auth";
+import { normalizeAction } from "carapace-mail-runtime";
 
 export const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 export const SUBSCRIPTION_TTL_MS = 72 * 60 * 60 * 1000;
@@ -227,12 +228,24 @@ export function loadRuntimeConfig(path: string, logger = log): RuntimeConfig {
     logger(`No runtime config found at ${path}; starting with empty rules`);
     return {};
   }
+  let config: RuntimeConfig;
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as RuntimeConfig;
+    config = JSON.parse(readFileSync(path, "utf8")) as RuntimeConfig;
   } catch (error) {
     logger(`Invalid runtime config at ${path}: ${error}; using empty rules`);
     return {};
   }
+  const hasReplyOverride = Array.isArray(config?.mail_rules) && config.mail_rules.some((rule) =>
+    Array.isArray(rule?.actions) && rule.actions.some((action) => {
+      if (!action) return false;
+      const [name, params] = normalizeAction(action);
+      return name === "prompt_email" && (params.reply_channel !== undefined || params.reply_to !== undefined);
+    }),
+  );
+  if (hasReplyOverride) {
+    logger("Ignoring prompt_email reply_channel/reply_to. Agent replies use the account notification route.");
+  }
+  return config;
 }
 
 export function buildPipelineRules(config: RuntimeConfig): MailRule[] {

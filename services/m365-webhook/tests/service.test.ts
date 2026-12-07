@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
+import { PassThrough } from "node:stream";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -14,7 +15,7 @@ import {
   type AccountContext,
   validateAgentRoutes,
 } from "../src/index.js";
-import { handleNotification } from "../src/handlers.js";
+import { handleNotification, readBody } from "../src/handlers.js";
 import type { GraphClient } from "../src/graph.js";
 import { StateStore } from "../src/state.js";
 
@@ -30,6 +31,7 @@ function callServer(
   options: {
     authorization?: string;
     path?: string;
+    method?: "GET" | "POST";
     body?: unknown;
   },
 ): Promise<{ status: number; body: string }> {
@@ -39,7 +41,7 @@ function callServer(
       hostname: "127.0.0.1",
       port,
       path: options.path ?? "/token",
-      method: "POST",
+      method: options.method ?? "POST",
       headers: {
         ...(options.authorization ? { Authorization: options.authorization } : {}),
         "Content-Type": "application/json",
@@ -59,6 +61,45 @@ function callServer(
     req.end(body);
   });
 }
+
+describe("Graph webhook requests", () => {
+  it("echoes validation tokens on POST only and keeps the root alias", async () => {
+    const server = createServiceServer({
+      config: {
+        tokenPath: "/token",
+        tokenBrokerSecret: "expected-secret",
+        webhookPath: "/m365/webhook",
+        features: [...DEFAULT_M365_FEATURES],
+      },
+      tokenSource: { getToken: vi.fn() },
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+    try {
+      for (const path of ["/m365/webhook?validationToken=sample", "/?validationToken=sample"]) {
+        await expect(callServer(address.port, { path })).resolves.toEqual({ status: 200, body: "sample" });
+        await expect(callServer(address.port, { path, method: "GET" })).resolves.toMatchObject({ status: 405 });
+      }
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  });
+
+  it("decodes the entire request body within the raw byte limit", async () => {
+    const text = Buffer.from("🦀");
+    const req = new PassThrough();
+    const body = readBody(req as unknown as http.IncomingMessage, text.length);
+    req.write(text.subarray(0, 2));
+    req.end(text.subarray(2));
+    await expect(body).resolves.toBe("🦀");
+
+    const oversized = new PassThrough();
+    const oversizedBody = readBody(oversized as unknown as http.IncomingMessage, text.length - 1);
+    oversized.end(text);
+    await expect(oversizedBody).rejects.toThrow("request body too large");
+  });
+});
 
 describe("m365 webhook token broker", () => {
   it("requires the configured bearer secret", async () => {

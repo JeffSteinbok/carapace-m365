@@ -12,7 +12,7 @@ afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-function mockHttpsSeq(...responses: Array<[string, number]>) {
+function mockHttpsSeq(...responses: Array<[string | Buffer[], number]>) {
   const spy = vi.spyOn(https, "request");
   for (const [body, status] of responses) {
     const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void };
@@ -22,7 +22,12 @@ function mockHttpsSeq(...responses: Array<[string, number]>) {
     req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();
     spy.mockImplementationOnce((_url, _opts, cb) => {
       if (cb) cb(res as Parameters<typeof cb>[0]);
-      setTimeout(() => { res.emit("data", Buffer.from(body)); res.emit("end"); }, 0);
+      setTimeout(() => {
+        for (const chunk of typeof body === "string" ? [Buffer.from(body)] : body) {
+          res.emit("data", chunk);
+        }
+        res.emit("end");
+      }, 0);
       return req as unknown as ReturnType<typeof https.request>;
     });
   }
@@ -268,6 +273,15 @@ describe("outlook_inbox", () => {
     const data = resultText(await api.tools["outlook_inbox"].execute("id", { limit: 10 })) as Record<string, unknown>;
     expect(data.count).toBe(2);
     expect((data.messages as Array<Record<string, unknown>>)[0].subject).toBe("Hello");
+  });
+
+  it("preserves a subject split inside a UTF-8 character", async () => {
+    const body = Buffer.from(MESSAGES.replace("Hello", "Olá"));
+    const splitAt = body.indexOf(Buffer.from("á")) + 1;
+    mockHttpsSeq([TOKEN, 200], [[body.subarray(0, splitAt), body.subarray(splitAt)], 200]);
+    const { api } = await loadPlugin();
+    const data = resultText(await api.tools["outlook_inbox"].execute("id", {}));
+    expect(data.messages[0].subject).toBe("Olá");
   });
 
   it("prefers a persisted direct-mode refresh token", async () => {

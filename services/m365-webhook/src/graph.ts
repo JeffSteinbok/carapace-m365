@@ -51,9 +51,10 @@ function httpRequest(
       headers,
       timeout: 30_000,
     }, (res) => {
+      res.setEncoding("utf8");
       let data = "";
-      res.on("data", (chunk: Buffer | string) => {
-        data += chunk.toString();
+      res.on("data", (chunk: string) => {
+        data += chunk;
       });
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
     });

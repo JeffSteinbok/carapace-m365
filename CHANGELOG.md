@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.6
+
+- Preserve non-ASCII text across HTTP chunks, save colliding attachment names separately, and protect the optional webhook mail cache with owner-only file permissions.
+
 ## 1.5.3
 
 - Fixed Outlook search so free-text queries search message subjects and bodies, sender and subject filters work with received-time sorting, and `before` includes the entire UTC date.

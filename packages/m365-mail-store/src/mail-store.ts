@@ -8,6 +8,8 @@
  * existing databases are forward-compatible without migration scripts.
  */
 
+import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
 import { createRequire } from "node:module";
 import type { DatabaseSync, StatementSync, SQLInputValue } from "node:sqlite";
 
@@ -109,6 +111,23 @@ export class MailStore {
     if (!path) return; // disabled
 
     const { DatabaseSync } = loadSqlite();
+    if (path !== ":memory:") {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      // SQLite derives new WAL and SHM file modes from the database file.
+      const fd = openSync(path, "a", 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        try {
+          chmodSync(path + suffix, 0o600);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+    }
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode=WAL;");
     this.db.exec("PRAGMA synchronous=NORMAL;");

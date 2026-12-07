@@ -134,12 +134,12 @@ export function handleValidation(
   req: IncomingMessage,
   res: ServerResponse,
 ): boolean {
+  if (req.method !== "POST") return false;
   const url = new URL(req.url ?? "/", "http://localhost");
   const token = url.searchParams.get("validationToken");
   if (!token) return false;
   res.writeHead(200, { "Content-Type": "text/plain" });
   res.end(token);
-  log("completed Microsoft Graph validation handshake");
   return true;
 }
 
@@ -241,15 +241,19 @@ export function readBody(
   maxBytes = 1_000_000,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    let data = "";
+    const chunks: Buffer[] = [];
+    let bytes = 0;
     req.on("data", (chunk: Buffer | string) => {
-      data += chunk.toString();
-      if (Buffer.byteLength(data) > maxBytes) {
-        req.destroy();
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      if (bytes + buffer.length > maxBytes) {
         reject(new Error("request body too large"));
+        req.destroy();
+        return;
       }
+      bytes += buffer.length;
+      chunks.push(buffer);
     });
-    req.on("end", () => resolve(data));
+    req.on("end", () => resolve(Buffer.concat(chunks, bytes).toString("utf8")));
     req.on("error", reject);
   });
 }

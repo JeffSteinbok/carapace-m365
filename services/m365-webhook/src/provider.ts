@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import type {
   AttachmentMeta,
   MailEnvelope,
@@ -13,6 +13,27 @@ function contentTypeAllowed(contentType: string, allowedTypes: string[]): boolea
       ? contentType.startsWith(allowed.slice(0, -1))
       : contentType === allowed,
   );
+}
+
+function saveUnique(outputDir: string, filename: string, contents: string | Buffer): string {
+  const extension = extname(filename);
+  const stem = basename(filename, extension);
+  let candidate = filename;
+  for (let suffix = 2; ; suffix++) {
+    try {
+      writeFileSync(join(outputDir, candidate), contents, { flag: "wx", mode: 0o600 });
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      candidate = `${stem}-${suffix}${extension}`;
+      if (Buffer.byteLength(candidate) > 255) {
+        const fallback = `attachment-${suffix}`;
+        candidate = Buffer.byteLength(fallback + extension) <= 255
+          ? fallback + extension
+          : fallback + ".bin";
+      }
+    }
+  }
 }
 
 export class OutlookProviderClient implements MailProviderClient {
@@ -65,7 +86,7 @@ export class OutlookProviderClient implements MailProviderClient {
       include_body_html?: boolean;
     },
   ): Promise<string[]> {
-    mkdirSync(outputDir, { recursive: true });
+    mkdirSync(outputDir, { recursive: true, mode: 0o700 });
     const saved: string[] = [];
     if (options?.include_body_html) {
       const html = envelope.body_html
@@ -73,8 +94,7 @@ export class OutlookProviderClient implements MailProviderClient {
           | { content?: string }
           | undefined)?.content;
       if (html) {
-        writeFileSync(join(outputDir, "body.html"), html, "utf8");
-        saved.push("body.html");
+        saved.push(saveUnique(outputDir, "body.html", html));
       }
     }
     const attachments = await this.graph.fetchAttachments(envelope.message_id);
@@ -86,12 +106,9 @@ export class OutlookProviderClient implements MailProviderClient {
       const contentType = attachment.contentType ?? "application/octet-stream";
       if (options?.content_types
         && !contentTypeAllowed(contentType, options.content_types)) continue;
-      const filename = basename(attachment.name ?? `attachment-${attachment.id}.bin`);
-      writeFileSync(
-        join(outputDir, filename),
-        Buffer.from(attachment.contentBytes, "base64"),
-      );
-      saved.push(filename);
+      const name = basename(attachment.name ?? `attachment-${attachment.id}.bin`);
+      const filename = !name || name === "." || name === ".." ? "attachment.bin" : name;
+      saved.push(saveUnique(outputDir, filename, Buffer.from(attachment.contentBytes, "base64")));
     }
     return saved;
   }

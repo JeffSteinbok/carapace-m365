@@ -26,6 +26,12 @@ function saveUnique(outputDir: string, filename: string, contents: string | Buff
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       candidate = `${stem}-${suffix}${extension}`;
+      if (Buffer.byteLength(candidate) > 255) {
+        const fallback = `attachment-${suffix}`;
+        candidate = Buffer.byteLength(fallback + extension) <= 255
+          ? fallback + extension
+          : fallback + ".bin";
+      }
     }
   }
 }

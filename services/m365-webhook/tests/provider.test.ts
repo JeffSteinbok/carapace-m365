@@ -63,6 +63,20 @@ describe("OutlookProviderClient", () => {
     ]);
   });
 
+  it("saves duplicates of a 255-byte filename and continues downloading", async () => {
+    const filename = `${"x".repeat(251)}.jpg`;
+    const attachments = [filename, filename, "next.jpg"].map((name, id) => ({
+      id: String(id),
+      name,
+      contentBytes: Buffer.from(String(id)).toString("base64"),
+    }));
+    const client = { fetchAttachments: async () => attachments } as unknown as GraphClient;
+    const provider = new OutlookProviderClient(client, () => {});
+    const saved = await provider.downloadAttachments(envelope, scratch);
+    expect(saved).toEqual([filename, "attachment-2.jpg", "next.jpg"]);
+    expect(saved.map((name) => readFileSync(join(scratch, name), "utf8"))).toEqual(["0", "1", "2"]);
+  });
+
   it("lists inline attachments when Graph reports hasAttachments=false", async () => {
     const provider = new OutlookProviderClient(graph, () => {});
     const listed = await provider.listAttachments(envelope);

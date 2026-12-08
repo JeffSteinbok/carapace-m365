@@ -31,13 +31,13 @@ describe("m365 webhook command dispatch", () => {
     expect(execFile.mock.calls[0]?.[3]).toBeTypeOf("function");
   });
 
-  it("retries a failed message after backoff without redoing successful deliveries", async () => {
+  it("delivers after a 60-second Gateway outage without redoing successful deliveries", async () => {
     vi.useFakeTimers();
     const logger = vi.fn();
-    execFile.mockImplementationOnce((_command, _args, _options, callback) => {
-      callback(new Error("gateway unavailable"), "", "");
-    }).mockImplementation((_command, _args, _options, callback) => {
-      callback(null, "", "");
+    const outageStarted = Date.now();
+    execFile.mockImplementation((_command, args, _options, callback) => {
+      const unavailable = args.at(-1) === "retry me" && Date.now() - outageStarted < 60_000;
+      callback(unavailable ? new Error("gateway unavailable") : null, "", "");
     });
 
     const delivery = dispatchResults([
@@ -45,18 +45,18 @@ describe("m365 webhook command dispatch", () => {
       { kind: "message", payload: { message: "send once" } },
     ], { channel: "test", target: "owner", allowedAgents: undefined, logger });
 
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(execFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(64_999);
+    expect(execFile).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     await delivery;
 
     expect(execFile.mock.calls.map(([, args]) => args.at(-1))).toEqual([
-      "retry me", "send once", "retry me",
+      "retry me", "send once", "retry me", "retry me",
     ]);
-    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/3: gateway unavailable");
+    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/4: gateway unavailable");
   });
 
-  it("reports all failures and stops after the third handoff attempt", async () => {
+  it("reports all failures and stops after the fourth handoff attempt", async () => {
     vi.useFakeTimers();
     const logger = vi.fn();
     execFile.mockImplementation((_command, _args, _options, callback) => {
@@ -64,15 +64,15 @@ describe("m365 webhook command dispatch", () => {
     });
 
     const delivery = handoffToAgent("main", "review this", undefined, undefined, logger);
-    const failure = expect(delivery).rejects.toThrow("agent handoff failed after 3 attempts");
-    await vi.advanceTimersByTimeAsync(19_999);
-    expect(execFile).toHaveBeenCalledTimes(2);
+    const failure = expect(delivery).rejects.toThrow("dropping failed agent handoff after 4 attempts");
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(execFile).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     await failure;
 
-    expect(execFile).toHaveBeenCalledTimes(3);
-    expect(logger.mock.calls.flat()).toEqual([1, 2, 3].map(
-      (attempt) => `agent handoff failed (timed out after 150s), attempt ${attempt}/3: gateway timeout`,
+    expect(execFile).toHaveBeenCalledTimes(4);
+    expect(logger.mock.calls.flat()).toEqual([1, 2, 3, 4].map(
+      (attempt) => `agent handoff failed (timed out after 150s), attempt ${attempt}/4: gateway timeout`,
     ));
   });
 

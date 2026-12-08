@@ -5,7 +5,7 @@ import {
 } from "carapace-mail-runtime";
 import { log } from "./config.js";
 
-const RETRY_DELAYS_MS = [0, 5_000, 15_000];
+const RETRY_DELAYS_MS = [0, 15_000, 50_000, 115_000];
 
 async function dispatchCommand(
   args: string[],
@@ -29,7 +29,7 @@ async function dispatchCommand(
     });
     if (delivered) return;
   }
-  throw new Error(`${description} failed after ${RETRY_DELAYS_MS.length} attempts`);
+  throw new Error(`dropping failed ${description} after ${RETRY_DELAYS_MS.length} attempts`);
 }
 
 export async function deliver(message: string, channel: string, target: string, logger = log): Promise<void> {

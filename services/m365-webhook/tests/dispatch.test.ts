@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const execFile = vi.hoisted(() => vi.fn());
+const refused = "Gateway not reachable at ws://127.0.0.1:18789 (ECONNREFUSED).";
+const refusedOutput = JSON.stringify({ ok: false, error: { type: "cli_error", message: refused } });
 
 vi.mock("node:child_process", () => ({ execFile }));
 
@@ -8,6 +10,7 @@ import { deliver, dispatchResults, handoffToAgent } from "../src/dispatch.js";
 
 afterEach(() => {
   execFile.mockReset();
+  vi.useRealTimers();
 });
 
 describe("m365 webhook command dispatch", () => {
@@ -28,6 +31,71 @@ describe("m365 webhook command dispatch", () => {
     ]);
     expect(execFile.mock.calls[0]?.[2]).toMatchObject({ timeout: 30_000 });
     expect(execFile.mock.calls[0]?.[3]).toBeTypeOf("function");
+  });
+
+  it("delivers after a 60-second Gateway outage without redoing successful deliveries", async () => {
+    vi.useFakeTimers();
+    const logger = vi.fn();
+    const outageStarted = Date.now();
+    execFile.mockImplementation((_command, args, _options, callback) => {
+      const unavailable = args.at(-1) === "retry me" && Date.now() - outageStarted < 60_000;
+      callback(unavailable ? new Error("gateway unavailable") : null, "", "");
+    });
+
+    const delivery = dispatchResults([
+      { kind: "message", payload: { message: "retry me" } },
+      { kind: "message", payload: { message: "send once" } },
+    ], { channel: "test", target: "owner", allowedAgents: undefined, logger });
+
+    await vi.advanceTimersByTimeAsync(64_999);
+    expect(execFile).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await delivery;
+
+    expect(execFile.mock.calls.map(([, args]) => args.at(-1))).toEqual([
+      "retry me", "send once", "retry me", "retry me",
+    ]);
+    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/4: gateway unavailable");
+  });
+
+  it("reports all failures and stops after the fourth handoff attempt", async () => {
+    vi.useFakeTimers();
+    const logger = vi.fn();
+    execFile.mockImplementation((_command, _args, _options, callback) => {
+      callback(Object.assign(new Error("connection refused"), { code: 1 }), refusedOutput, refused);
+    });
+
+    const delivery = handoffToAgent("main", "review this", undefined, undefined, logger);
+    const failure = expect(delivery).rejects.toThrow("dropping failed agent handoff after 4 attempts");
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(execFile).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await failure;
+
+    expect(execFile).toHaveBeenCalledTimes(4);
+    expect(logger.mock.calls.flat()).toEqual([1, 2, 3, 4].map(
+      (attempt) => `agent handoff failed, attempt ${attempt}/4: ${refused}`,
+    ));
+  });
+
+  it.each([
+    ["a disconnected accepted run", { code: 1 }, "", "Gateway agent call connection closed (accepted run test-run)."],
+    ["a refusal with a prior accepted run", { code: 1 }, JSON.stringify({
+      ...JSON.parse(refusedOutput), runId: "test-run",
+    }), refused],
+    ["a buffer overflow", { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }, refusedOutput, refused],
+  ])("does not start another agent run after %s", async (_label, errorFields, stdout, stderr) => {
+    vi.useFakeTimers();
+    const logger = vi.fn();
+    execFile.mockImplementation((_command, _args, _options, callback) => {
+      callback(Object.assign(new Error("CLI failed"), errorFields), stdout, stderr);
+    });
+
+    await expect(handoffToAgent("main", "review this", undefined, undefined, logger))
+      .rejects.toThrow("without retry: Gateway acceptance could not be ruled out");
+    await vi.runAllTimersAsync();
+    expect(execFile).toHaveBeenCalledOnce();
+    expect(logger).toHaveBeenCalledWith(expect.stringContaining("agent handoff failed"));
   });
 
   it("keeps agent handoff bounded without waiting synchronously", () => {

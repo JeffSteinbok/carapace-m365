@@ -222,13 +222,17 @@ export async function handleNotification(
           config: options.runtimeConfig,
         },
       );
-      dispatchResults(results, {
-        channel: options.notifyChannel,
-        target: options.notifyTarget,
-        logger,
-        allowedAgents: options.allowedAgents,
-      });
       options.notificationStore?.completeNotification(messageId);
+      try {
+        await dispatchResults(results, {
+          channel: options.notifyChannel,
+          target: options.notifyTarget,
+          logger,
+          allowedAgents: options.allowedAgents,
+        });
+      } catch (error) {
+        logger(`error delivering notification for message ${messageId}: ${error}`);
+      }
     } catch (error) {
       options.notificationStore?.releaseNotification(messageId);
       logger(`error processing message ${messageId}: ${error}`);

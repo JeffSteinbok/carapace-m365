@@ -66,11 +66,11 @@ export class StateStore {
   }
 
   completeNotification(id: string): void {
-    this.inFlightNotificationIds.delete(id);
     const state = this.load();
     const processed = state.processedNotificationIds ?? [];
     const updated = [...processed.filter((value) => value !== id), id].slice(-1000);
     this.save({ ...state, processedNotificationIds: updated });
+    this.inFlightNotificationIds.delete(id);
   }
 
   releaseNotification(id: string): void {

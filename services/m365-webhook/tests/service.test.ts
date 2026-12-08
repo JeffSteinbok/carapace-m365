@@ -15,6 +15,7 @@ import {
   type AccountContext,
   validateAgentRoutes,
 } from "../src/index.js";
+import * as dispatch from "../src/dispatch.js";
 import { handleNotification, readBody } from "../src/handlers.js";
 import type { GraphClient } from "../src/graph.js";
 import { StateStore } from "../src/state.js";
@@ -343,9 +344,9 @@ describe("m365 webhook token broker", () => {
     expect(store.load().subscriptionId).toBe("subscription-old");
   });
 
-  it("deduplicates persisted Graph message notifications", async () => {
+  it("releases failures before dispatch and deduplicates after a delivery drop", async () => {
     const store = new StateStore(resolve(scratch, "notification-state.json"));
-    const fetchMessage = vi.fn().mockResolvedValue({
+    const fetchMessage = vi.fn().mockRejectedValueOnce(new Error("Graph unavailable")).mockResolvedValue({
       id: "message-1",
       subject: "Test message",
       from: { emailAddress: { address: "sender@example.test" } },
@@ -353,7 +354,6 @@ describe("m365 webhook token broker", () => {
     const graph = { fetchMessage } as unknown as GraphClient;
     const notification = JSON.stringify({
       value: [
-        { clientState: "client-state", resourceData: { id: "message-1" } },
         { clientState: "client-state", resourceData: { id: "message-1" } },
       ],
     });
@@ -369,11 +369,57 @@ describe("m365 webhook token broker", () => {
       notificationStore: store,
     };
 
-    await handleNotification(notification, options);
-    await handleNotification(notification, options);
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockRejectedValueOnce(new Error("delivery exhausted"));
+    try {
+      await handleNotification(notification, options);
+      expect(store.load().processedNotificationIds).toBeUndefined();
 
-    expect(fetchMessage).toHaveBeenCalledOnce();
-    expect(store.load().processedNotificationIds).toEqual(["message-1"]);
+      await handleNotification(notification, options);
+      await handleNotification(notification, options);
+
+      expect(fetchMessage).toHaveBeenCalledTimes(2);
+      expect(delivery).toHaveBeenCalledOnce();
+      expect(store.load().processedNotificationIds).toEqual(["message-1"]);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
+  it("deduplicates a notification in a fresh state store while its handoff is pending", async () => {
+    const statePath = resolve(scratch, "pending-handoff.json");
+    const fetchMessage = vi.fn().mockResolvedValue({ id: "pending", subject: "Test message" });
+    const options = {
+      graph: { fetchMessage } as unknown as GraphClient,
+      clientState: "client-state",
+      pipelineRules: [],
+      registry: new ActionRegistry(),
+      runtimeConfig: {},
+      notifyChannel: "test",
+      notifyTarget: "owner",
+      pipelineWorkspace: scratch,
+      notificationStore: new StateStore(statePath),
+    };
+    const notification = JSON.stringify({
+      value: [{ clientState: "client-state", resourceData: { id: "pending" } }],
+    });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(undefined);
+    const original = handleNotification(notification, options);
+    try {
+      await vi.waitFor(() => expect(delivery).toHaveBeenCalledOnce());
+      await handleNotification(notification, { ...options, notificationStore: new StateStore(statePath) });
+
+      expect(fetchMessage).toHaveBeenCalledOnce();
+      expect(delivery).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await original;
+      delivery.mockRestore();
+    }
   });
 });
 
@@ -413,6 +459,9 @@ describe("multiple broker accounts", () => {
     };
     const first = account("first", true);
     const second = account("second", false);
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
+    first.fetchMessage.mockResolvedValueOnce({ id: "fresh", subject: "Test message" });
     const server = createServiceServer(first.context, [first.context, second.context]);
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const port = (server.address() as { port: number }).port;
@@ -433,8 +482,8 @@ describe("multiple broker accounts", () => {
         item("second-subscription", "second-state", "seen"),
         item("first-subscription", "first-state", "fresh"),
       ] } });
-      expect(result.status).toBe(503);
-      await vi.waitFor(() => expect(first.logger).toHaveBeenCalledWith(expect.stringContaining("first-mail-error")));
+      expect(result.status).toBe(202);
+      await vi.waitFor(() => expect(first.logger).toHaveBeenCalledWith(expect.stringContaining("dropping failed delivery")));
       expect(first.fetchMessage.mock.calls).toEqual([["fresh"]]);
       expect(second.fetchMessage.mock.calls).toEqual([["seen"]]);
       expect(first.logger).not.toHaveBeenCalledWith(expect.stringContaining("second-mail-error"));
@@ -470,7 +519,7 @@ describe("multiple broker accounts", () => {
       const duplicate = await callServer(port, {
         path: "/m365/webhook", body: { value: [item("duplicated", "first-state", "duplicate")] },
       });
-      expect(duplicate.status).toBe(503);
+      expect(duplicate.status).toBe(202);
       expect(first.fetchMessage).toHaveBeenCalledTimes(2);
       expect(second.fetchMessage).toHaveBeenCalledOnce();
 
@@ -481,6 +530,7 @@ describe("multiple broker accounts", () => {
       expect(retried.status).toBe(202);
       await vi.waitFor(() => expect(second.fetchMessage).toHaveBeenCalledWith("retried"));
     } finally {
+      delivery.mockRestore();
       await new Promise<void>((done) => server.close(() => done()));
     }
   });

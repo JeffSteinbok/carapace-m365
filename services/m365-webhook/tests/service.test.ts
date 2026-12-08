@@ -385,6 +385,42 @@ describe("m365 webhook token broker", () => {
       delivery.mockRestore();
     }
   });
+
+  it("deduplicates a notification in a fresh state store while its handoff is pending", async () => {
+    const statePath = resolve(scratch, "pending-handoff.json");
+    const fetchMessage = vi.fn().mockResolvedValue({ id: "pending", subject: "Test message" });
+    const options = {
+      graph: { fetchMessage } as unknown as GraphClient,
+      clientState: "client-state",
+      pipelineRules: [],
+      registry: new ActionRegistry(),
+      runtimeConfig: {},
+      notifyChannel: "test",
+      notifyTarget: "owner",
+      pipelineWorkspace: scratch,
+      notificationStore: new StateStore(statePath),
+    };
+    const notification = JSON.stringify({
+      value: [{ clientState: "client-state", resourceData: { id: "pending" } }],
+    });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(undefined);
+    const original = handleNotification(notification, options);
+    try {
+      await vi.waitFor(() => expect(delivery).toHaveBeenCalledOnce());
+      await handleNotification(notification, { ...options, notificationStore: new StateStore(statePath) });
+
+      expect(fetchMessage).toHaveBeenCalledOnce();
+      expect(delivery).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await original;
+      delivery.mockRestore();
+    }
+  });
 });
 
 describe("multiple broker accounts", () => {

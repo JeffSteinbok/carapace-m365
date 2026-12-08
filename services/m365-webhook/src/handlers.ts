@@ -186,7 +186,6 @@ export async function handleNotification(
       logger(`skipping duplicate Graph notification for message ${messageId}`);
       continue;
     }
-    let dispatchStarted = false;
     try {
       const message = await options.graph.fetchMessage(messageId);
       const envelope = messageToEnvelope(message, options.trustedForwarders);
@@ -223,7 +222,7 @@ export async function handleNotification(
           config: options.runtimeConfig,
         },
       );
-      dispatchStarted = true;
+      options.notificationStore?.completeNotification(messageId);
       try {
         await dispatchResults(results, {
           channel: options.notifyChannel,
@@ -234,9 +233,8 @@ export async function handleNotification(
       } catch (error) {
         logger(`error delivering notification for message ${messageId}: ${error}`);
       }
-      options.notificationStore?.completeNotification(messageId);
     } catch (error) {
-      if (!dispatchStarted) options.notificationStore?.releaseNotification(messageId);
+      options.notificationStore?.releaseNotification(messageId);
       logger(`error processing message ${messageId}: ${error}`);
     }
   }

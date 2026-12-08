@@ -2,7 +2,7 @@
 
 ## 1.5.7
 
-- Retry failed webhook deliveries up to three times and record a notification as processed once delivery attempts finish.
+- Retry failed webhook deliveries up to three times and record a notification as processed before starting delivery.
 
 ## 1.5.6
 

@@ -8,6 +8,7 @@ import { deliver, dispatchResults, handoffToAgent } from "../src/dispatch.js";
 
 afterEach(() => {
   execFile.mockReset();
+  vi.useRealTimers();
 });
 
 describe("m365 webhook command dispatch", () => {
@@ -28,6 +29,51 @@ describe("m365 webhook command dispatch", () => {
     ]);
     expect(execFile.mock.calls[0]?.[2]).toMatchObject({ timeout: 30_000 });
     expect(execFile.mock.calls[0]?.[3]).toBeTypeOf("function");
+  });
+
+  it("retries a failed message after backoff without redoing successful deliveries", async () => {
+    vi.useFakeTimers();
+    const logger = vi.fn();
+    execFile.mockImplementationOnce((_command, _args, _options, callback) => {
+      callback(new Error("gateway unavailable"), "", "");
+    }).mockImplementation((_command, _args, _options, callback) => {
+      callback(null, "", "");
+    });
+
+    const delivery = dispatchResults([
+      { kind: "message", payload: { message: "retry me" } },
+      { kind: "message", payload: { message: "send once" } },
+    ], { channel: "test", target: "owner", allowedAgents: undefined, logger });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(execFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await delivery;
+
+    expect(execFile.mock.calls.map(([, args]) => args.at(-1))).toEqual([
+      "retry me", "send once", "retry me",
+    ]);
+    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/3: gateway unavailable");
+  });
+
+  it("reports all failures and stops after the third handoff attempt", async () => {
+    vi.useFakeTimers();
+    const logger = vi.fn();
+    execFile.mockImplementation((_command, _args, _options, callback) => {
+      callback(Object.assign(new Error("terminated"), { killed: true }), "", "gateway timeout");
+    });
+
+    const delivery = handoffToAgent("main", "review this", undefined, undefined, logger);
+    const failure = expect(delivery).rejects.toThrow("agent handoff failed after 3 attempts");
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(execFile).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await failure;
+
+    expect(execFile).toHaveBeenCalledTimes(3);
+    expect(logger.mock.calls.flat()).toEqual([1, 2, 3].map(
+      (attempt) => `agent handoff failed (timed out after 150s), attempt ${attempt}/3: gateway timeout`,
+    ));
   });
 
   it("keeps agent handoff bounded without waiting synchronously", () => {

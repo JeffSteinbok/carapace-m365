@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.7
+
+- Retry failed webhook deliveries up to twice and record a notification as processed only after delivery succeeds.
+
 ## 1.5.6
 
 - Preserve non-ASCII text across HTTP chunks, save colliding attachment names separately, and protect the optional webhook mail cache with owner-only file permissions.

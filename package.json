@@ -1,7 +1,7 @@
 {
   "name": "carapace-m365",
   "description": "🐚📧📅✅📁 Microsoft 365 tools for Outlook mail, calendars, Microsoft To Do, and OneDrive through Microsoft Graph.",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "license": "MIT",
   "engines": {
     "node": ">=22.5.0"

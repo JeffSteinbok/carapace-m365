@@ -222,7 +222,7 @@ export async function handleNotification(
           config: options.runtimeConfig,
         },
       );
-      dispatchResults(results, {
+      await dispatchResults(results, {
         channel: options.notifyChannel,
         target: options.notifyTarget,
         logger,

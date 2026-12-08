@@ -15,6 +15,7 @@ import {
   type AccountContext,
   validateAgentRoutes,
 } from "../src/index.js";
+import * as dispatch from "../src/dispatch.js";
 import { handleNotification, readBody } from "../src/handlers.js";
 import type { GraphClient } from "../src/graph.js";
 import { StateStore } from "../src/state.js";
@@ -343,7 +344,7 @@ describe("m365 webhook token broker", () => {
     expect(store.load().subscriptionId).toBe("subscription-old");
   });
 
-  it("deduplicates persisted Graph message notifications", async () => {
+  it("releases failed notifications and deduplicates only after successful delivery", async () => {
     const store = new StateStore(resolve(scratch, "notification-state.json"));
     const fetchMessage = vi.fn().mockResolvedValue({
       id: "message-1",
@@ -353,7 +354,6 @@ describe("m365 webhook token broker", () => {
     const graph = { fetchMessage } as unknown as GraphClient;
     const notification = JSON.stringify({
       value: [
-        { clientState: "client-state", resourceData: { id: "message-1" } },
         { clientState: "client-state", resourceData: { id: "message-1" } },
       ],
     });
@@ -369,11 +369,22 @@ describe("m365 webhook token broker", () => {
       notificationStore: store,
     };
 
-    await handleNotification(notification, options);
-    await handleNotification(notification, options);
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockRejectedValueOnce(new Error("delivery exhausted"))
+      .mockResolvedValueOnce(undefined);
+    try {
+      await handleNotification(notification, options);
+      expect(store.load().processedNotificationIds).toBeUndefined();
 
-    expect(fetchMessage).toHaveBeenCalledOnce();
-    expect(store.load().processedNotificationIds).toEqual(["message-1"]);
+      await handleNotification(notification, options);
+      await handleNotification(notification, options);
+
+      expect(fetchMessage).toHaveBeenCalledTimes(2);
+      expect(delivery).toHaveBeenCalledTimes(2);
+      expect(store.load().processedNotificationIds).toEqual(["message-1"]);
+    } finally {
+      delivery.mockRestore();
+    }
   });
 });
 

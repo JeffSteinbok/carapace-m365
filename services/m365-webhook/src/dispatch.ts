@@ -5,21 +5,41 @@ import {
 } from "carapace-mail-runtime";
 import { log } from "./config.js";
 
-export function deliver(message: string, channel: string, target: string, logger = log): void {
-  execFile(
-    "openclaw",
+const RETRY_DELAYS_MS = [0, 5_000, 15_000];
+
+async function dispatchCommand(
+  args: string[],
+  timeout: number,
+  description: string,
+  logger: typeof log,
+): Promise<void> {
+  for (const [index, delay] of RETRY_DELAYS_MS.entries()) {
+    if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    const delivered = await new Promise<boolean>((resolve) => {
+      execFile("openclaw", args, { timeout, maxBuffer: 256 * 1024, windowsHide: true },
+        (error, _stdout, stderr) => {
+          if (error) {
+            const detail = String(stderr).trim().slice(0, 200) || error.message;
+            const timedOut = error.killed ? ` (timed out after ${timeout / 1000}s)` : "";
+            logger(`${description} failed${timedOut}, attempt ${index + 1}/${RETRY_DELAYS_MS.length}: ${detail}`);
+          }
+          resolve(!error);
+        },
+      );
+    });
+    if (delivered) return;
+  }
+  throw new Error(`${description} failed after ${RETRY_DELAYS_MS.length} attempts`);
+}
+
+export async function deliver(message: string, channel: string, target: string, logger = log): Promise<void> {
+  await dispatchCommand(
     ["message", "send", "--channel", channel, "--target", target, "--message", message],
-    { timeout: 30_000, maxBuffer: 256 * 1024, windowsHide: true },
-    (error, _stdout, stderr) => {
-      if (!error) {
-        logger(`delivered: ${message}`);
-        return;
-      }
-      const detail = String(stderr).trim().slice(0, 200) || error.message;
-      const timeout = error.killed ? " (timed out after 30s)" : "";
-      logger(`delivery failed${timeout}: ${detail}`);
-    },
+    30_000,
+    "delivery",
+    logger,
   );
+  logger(`delivered: ${message}`);
 }
 
 /**
@@ -30,15 +50,14 @@ export function deliver(message: string, channel: string, target: string, logger
  * as the default agent); a dedicated agent with no bindings fails with
  * "Channel is required when multiple channels are configured".
  */
-export function handoffToAgent(
+export async function handoffToAgent(
   agent: string,
   message: string,
   sessionKey?: string,
   reply?: { channel: string; target: string },
   logger = log,
-): void {
-  execFile(
-    "openclaw",
+): Promise<void> {
+  await dispatchCommand(
     [
       "agent",
       "--agent",
@@ -52,23 +71,17 @@ export function handoffToAgent(
       "--message",
       message,
     ],
-    { timeout: 150_000, maxBuffer: 256 * 1024, windowsHide: true },
-    (error, _stdout, stderr) => {
-      if (!error) {
-        logger(`handoff delivered to agent ${agent}`);
-        return;
-      }
-      const detail = String(stderr).trim().slice(0, 200) || error.message;
-      const timeout = error.killed ? " (timed out after 150s)" : "";
-      logger(`agent handoff failed${timeout}: ${detail}`);
-    },
+    150_000,
+    "agent handoff",
+    logger,
   );
+  logger(`handoff delivered to agent ${agent}`);
 }
 
-export function dispatchResults(
+export async function dispatchResults(
   results: ActionResult[],
   config: { channel: string; target: string; logger?: typeof log; allowedAgents: readonly string[] | undefined },
-): void {
+): Promise<void> {
   const logger = config.logger ?? log;
   const permitted = results.filter((result) => {
     if (result.kind !== "agent_handoff" || config.allowedAgents === undefined) return true;
@@ -79,22 +92,26 @@ export function dispatchResults(
     logger("refused agent handoff outside the account allowlist");
     return false;
   });
+  const deliveries: Promise<void>[] = [];
   dispatchActionResults(permitted, {
     logger,
     handlers: {
-      message: (payload) => deliver(
+      message: (payload) => deliveries.push(deliver(
         payload.message as string,
         config.channel,
         config.target,
         logger,
-      ),
-      agent_handoff: (payload) => handoffToAgent(
+      )),
+      agent_handoff: (payload) => deliveries.push(handoffToAgent(
         (payload.agent as string) ?? "main",
         payload.message as string,
         payload.session as string | undefined,
         { channel: config.channel, target: config.target },
         logger,
-      ),
+      )),
     },
   });
+  const outcomes = await Promise.allSettled(deliveries);
+  const failed = outcomes.find((outcome) => outcome.status === "rejected");
+  if (failed) throw failed.reason;
 }

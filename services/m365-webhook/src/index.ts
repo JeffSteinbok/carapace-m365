@@ -220,7 +220,6 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
     }
     const notifications = parseNotifications(body);
     const deliveries = [];
-    let retry = false;
     for (const notification of notifications) {
       const id = notification.subscriptionId;
       const account = typeof id === "string" ? subscriptions.get(id) : undefined;
@@ -228,8 +227,7 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
         const authenticated = accounts.some(({ clientState }) =>
           clientState !== undefined && clientStateMatches(notification.clientState, clientState));
         if (authenticated) {
-          retry = true;
-          log("authenticated Graph notification has an unknown or ambiguous subscription; requesting retry");
+          log("dropped authenticated Graph notification for an unknown or ambiguous subscription");
         } else {
           log("ignored unauthenticated Graph notification with an unknown or ambiguous subscription");
         }
@@ -237,9 +235,8 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
       }
       deliveries.push({ notification, account });
     }
-    // Graph retries authenticated batches while local subscription state catches
-    // up. Known deliveries proceed independently and use per-account deduplication.
-    res.writeHead(retry ? 503 : notifications.length ? 202 : 400).end();
+    // A batch retry can replay agent handoffs that already started.
+    res.writeHead(notifications.length ? 202 : 400).end();
     await Promise.all(deliveries.map(async ({ notification, account }) => {
       try {
         await runNotification(JSON.stringify({ value: [notification] }), account);

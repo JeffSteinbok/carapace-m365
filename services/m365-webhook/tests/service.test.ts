@@ -424,6 +424,9 @@ describe("multiple broker accounts", () => {
     };
     const first = account("first", true);
     const second = account("second", false);
+    const delivery = vi.spyOn(dispatch, "dispatchResults")
+      .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
+    first.fetchMessage.mockResolvedValueOnce({ id: "fresh", subject: "Test message" });
     const server = createServiceServer(first.context, [first.context, second.context]);
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const port = (server.address() as { port: number }).port;
@@ -444,8 +447,8 @@ describe("multiple broker accounts", () => {
         item("second-subscription", "second-state", "seen"),
         item("first-subscription", "first-state", "fresh"),
       ] } });
-      expect(result.status).toBe(503);
-      await vi.waitFor(() => expect(first.logger).toHaveBeenCalledWith(expect.stringContaining("first-mail-error")));
+      expect(result.status).toBe(202);
+      await vi.waitFor(() => expect(first.logger).toHaveBeenCalledWith(expect.stringContaining("dropping failed delivery")));
       expect(first.fetchMessage.mock.calls).toEqual([["fresh"]]);
       expect(second.fetchMessage.mock.calls).toEqual([["seen"]]);
       expect(first.logger).not.toHaveBeenCalledWith(expect.stringContaining("second-mail-error"));
@@ -481,7 +484,7 @@ describe("multiple broker accounts", () => {
       const duplicate = await callServer(port, {
         path: "/m365/webhook", body: { value: [item("duplicated", "first-state", "duplicate")] },
       });
-      expect(duplicate.status).toBe(503);
+      expect(duplicate.status).toBe(202);
       expect(first.fetchMessage).toHaveBeenCalledTimes(2);
       expect(second.fetchMessage).toHaveBeenCalledOnce();
 
@@ -492,6 +495,7 @@ describe("multiple broker accounts", () => {
       expect(retried.status).toBe(202);
       await vi.waitFor(() => expect(second.fetchMessage).toHaveBeenCalledWith("retried"));
     } finally {
+      delivery.mockRestore();
       await new Promise<void>((done) => server.close(() => done()));
     }
   });

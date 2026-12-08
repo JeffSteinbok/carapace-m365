@@ -344,9 +344,9 @@ describe("m365 webhook token broker", () => {
     expect(store.load().subscriptionId).toBe("subscription-old");
   });
 
-  it("releases failed notifications and deduplicates only after successful delivery", async () => {
+  it("releases failures before dispatch and deduplicates after a delivery drop", async () => {
     const store = new StateStore(resolve(scratch, "notification-state.json"));
-    const fetchMessage = vi.fn().mockResolvedValue({
+    const fetchMessage = vi.fn().mockRejectedValueOnce(new Error("Graph unavailable")).mockResolvedValue({
       id: "message-1",
       subject: "Test message",
       from: { emailAddress: { address: "sender@example.test" } },
@@ -370,8 +370,7 @@ describe("m365 webhook token broker", () => {
     };
 
     const delivery = vi.spyOn(dispatch, "dispatchResults")
-      .mockRejectedValueOnce(new Error("delivery exhausted"))
-      .mockResolvedValueOnce(undefined);
+      .mockRejectedValueOnce(new Error("delivery exhausted"));
     try {
       await handleNotification(notification, options);
       expect(store.load().processedNotificationIds).toBeUndefined();
@@ -380,7 +379,7 @@ describe("m365 webhook token broker", () => {
       await handleNotification(notification, options);
 
       expect(fetchMessage).toHaveBeenCalledTimes(2);
-      expect(delivery).toHaveBeenCalledTimes(2);
+      expect(delivery).toHaveBeenCalledOnce();
       expect(store.load().processedNotificationIds).toEqual(["message-1"]);
     } finally {
       delivery.mockRestore();

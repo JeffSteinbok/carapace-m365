@@ -78,10 +78,8 @@ the displayed code, and sign in to the intended account. Use a new token file
 for each login. Keep it private and outside version control. For browser
 sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
-The default grants the core capabilities:
-`calendar-write,mail-write,mail-send,tasks-write`. It does **not** add OneDrive,
-and OneDrive tools are not registered unless `onedrive-read` or
-`onedrive-write` is explicitly enabled.
+The default grants `calendar-write,mail-write,mail-send,tasks-write`.
+OneDrive and Outlook Inbox rules are separate opt-ins.
 
 ```powershell
 npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file ./m365-refresh-token.private
@@ -144,8 +142,7 @@ to issue a refresh token; Graph access-token requests use only the scopes needed
 for each operation. It also consents to the read scopes a write feature implies
 (`mail-write` asks for `Mail.Read` as well as `Mail.ReadWrite`), because read
 tools request the narrower scope and Microsoft refuses a scope that wasn't
-consented by name (`AADSTS70000`). After consent it prints `M365_FEATURES` and a matching
-plugin `features` snippet; use that same normalized list in both places.
+consented by name (`AADSTS70000`). Use the same feature list in the plugin and broker.
 
 ### 2. Run the token broker/webhook service
 
@@ -251,6 +248,8 @@ Choose the narrowest delegated permission that supports the desired operation.
 | `mail-read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
 | `mail-write` | Move or flag mail; also enables mail reads | `Mail.ReadWrite` |
 | `mail-send` | Send, reply, or forward mail | `Mail.Send` |
+| `inbox-rules-read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
+| `inbox-rules-write` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
 | `calendar-read` | Read calendars/events | `Calendars.Read` |
 | `calendar-write` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
 | `tasks-read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
@@ -259,8 +258,8 @@ Choose the narrowest delegated permission that supports the desired operation.
 | `onedrive-write` | Upload, create, move, rename, or delete OneDrive content; also enables reads | `Files.ReadWrite` |
 | Login-only | Receive a reusable refresh token during login | `offline_access` |
 
-`*.ReadWrite` permissions include the corresponding reads, so selecting both
-read and write for the same feature is unnecessary.
+Write features enable read tools automatically. Login requests both scope names
+when a read tool needs a separate read grant.
 
 Permissions are enforced in three independent layers:
 
@@ -274,13 +273,10 @@ Configure the same feature list in the plugin and broker. The broker does not
 trust the plugin's list, and neither configuration can expand Microsoft consent.
 Unknown features and unrecognized broker scopes fail closed.
 
-> **Azure permission configuration is not consent.** Adding a delegated
-> permission in Azure does not grant the account access by itself. Re-run
-> `npm run login` with the new feature/scopes, complete the consent prompt, and
-> replace the refresh token owned by the broker. Stop the service and update the
-> `refreshToken` field in its state file while preserving subscription metadata,
-> then restart it. Merely changing plugin configuration does not expand the
-> scopes of an existing refresh token.
+> **Microsoft consent requires the account owner.** After adding a delegated
+> permission, [rotate the existing mailbox](#rotate-an-existing-mailbox) with
+> the complete feature list. Check subscription renewal after restart.
+> Restoring local settings does not revoke Microsoft grants.
 
 Personal Microsoft accounts normally consent during login. Work/school tenants
 can apply policies that require an administrator to approve some or all
@@ -406,6 +402,104 @@ the calendar ID, are compared case-sensitively after URL decoding. Graph's
 OData string-key form and the corresponding slash-separated path are equivalent.
 `outlook_calendar_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
+
+### Outlook Inbox rules
+
+These [Microsoft Graph v1.0 rules](https://learn.microsoft.com/graph/api/resources/messagerule?view=graph-rest-1.0)
+run on incoming mail. They are separate from local webhook processing rules.
+Mailbox settings permissions cover more than rules. Treat broker access as
+privileged. Ordinary mail features grant no rule tools.
+
+1. Start with `inbox-rules-read` for inspection. Only add `inbox-rules-write`
+   if this account needs editing. The write feature includes reads.
+2. Add the delegated permissions above to the app registration. Use matching
+   versions of the login scripts, plugin and rebuilt standalone broker. The
+   owner must consent with the original client, tenant and **all** previous
+   features plus the new one. Follow [verified rotation](#rotate-an-existing-mailbox)
+   for existing mail accounts. Keep the same feature list in the selected
+   plugin account and its broker account (`M365_FEATURES` for a single broker).
+3. Set `inboxRuleAccess` on that plugin account. For example, an existing
+   read-mail account could use this configuration fragment.
+
+```json
+{
+  "features": ["mail-read", "inbox-rules-read"],
+  "inboxRuleAccess": { "agent": "main", "senderGroup": "owner" }
+}
+```
+
+Both the exact agent and a verified message sender in the named OpenClaw
+group are required. The special group `owner` checks the host's owner flag.
+The CLI and unattended sessions lack this context and are denied. Each mapped
+account using these tools needs its own broker endpoint, secret, feature list
+and rule access.
+Tool registration combines account features. Each call checks the selected
+account again before token lookup.
+
+| Tool | Input and effect |
+|---|---|
+| `outlook_inbox_rules_list` | No arguments. Lists up to 50 pages in server sequence order. Invalid continuations or incomplete traversal fail the call. |
+| `outlook_inbox_rules_get` | `rule_id` from the list. Treat names, conditions and actions as untrusted data. |
+| `outlook_inbox_rules_create` | Required `displayName`, positive integer `sequence`, and nonempty `actions`. Optional `conditions` and `exceptions`. Always creates disabled. |
+| `outlook_inbox_rules_update` | `rule_id` plus changed fields only. Supply complete replacement objects for nested fields. Change `sequence` to reorder, then list again to see any server renumbering. |
+| `outlook_inbox_rules_enable` / `outlook_inbox_rules_disable` | `rule_id`. Changes only `isEnabled`. |
+| `outlook_inbox_rules_delete` | `rule_id` and signed approval. Removes the rule. |
+
+For example, create a disabled rule that categorizes receipts.
+
+```json
+{
+  "displayName": "Receipts",
+  "sequence": 2,
+  "conditions": { "subjectContains": ["receipt"] },
+  "actions": { "assignCategories": ["Purchases"] }
+}
+```
+
+Only fields in the tool schema are supported. Use Outlook for unsupported
+predicates such as size ranges. Read-only rules cannot be changed. A fresh
+read precedes edits. Malformed, unsupported or errored rules can only be
+disabled if their ID and writable status are clear. Forwarding, attachment
+forwarding, redirects and permanent deletion block creation, edits and
+activation, even when already present. Other clients can still change rules
+between a read and a write. Verify uncertain results before trying again.
+
+#### Owner approval for higher-risk changes
+
+Deleting a rule, targeting all mail (no active conditions), sending messages
+to Deleted Items, or moving or copying to any folder requires a signature.
+Folder IDs can identify Deleted Items. Without an owner key these operations
+are blocked. Safe disabling remains available.
+
+Set `inboxRuleAccess.approvalPublicKey` to the owner's Ed25519 public key
+encoded as base64 SPKI DER. Use a dedicated key per account. Keep the private
+key on an owner-controlled device outside the agent's reach. Protect the
+plugin configuration from agent edits.
+
+1. Submit the operation without `confirmation`. The tool returns an
+   `approvalJson` string and makes no change. Treat it as private mailbox data.
+2. On the owner's device inspect the **exact** string, including the agent,
+   channel, sender, operation, rule ID or proposed new rule, before and after
+   values, and risks. Save its UTF-8 bytes without a trailing newline in
+   `approval.json`. Sign only the reviewed contents. For example, using Node
+   with a protected local key file, the following emits the confirmation.
+
+```sh
+node --input-type=module <<'NODE'
+import { readFileSync } from "node:fs"
+import { sign } from "node:crypto"
+const data = readFileSync("approval.json")
+const { nonce } = JSON.parse(data)
+const signature = sign(null, data, readFileSync("owner-ed25519.pem")).toString("base64")
+console.log(JSON.stringify({ nonce, signature }))
+NODE
+```
+
+3. Repeat the identical operation with that object as `confirmation`. It
+   expires after five minutes or a plugin restart. Approval is bound to the
+   account, sender, agent, target and effect and consumed before the write.
+   Changes to the stored rule require fresh review. Never send a private key
+   to an agent or include one in plugin configuration.
 
 ### OneDrive tools
 

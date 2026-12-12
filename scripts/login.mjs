@@ -252,6 +252,14 @@ async function saveToken(tokens) {
     console.log("Inbox verified and files updated. Restart the webhook service to renew subscriptions.");
     return;
   }
+  // Rotation verifies the whole grant separately. Never seed a new rules
+  // account with a partial grant that can break existing features.
+  if (inferred.features.some(feature => feature.startsWith("inbox-rules-"))) {
+    const granted = new Set(tokens.scope?.toLowerCase().split(/\s+/));
+    if (delegatedScopes.some(scope => !granted.has(scope.toLowerCase()))) {
+      throw new Error("Microsoft did not grant all requested scopes");
+    }
+  }
   const token = tokens.refresh_token;
   writeFileSync(tokenFile, token + "\n", { mode: 0o600, flag: "wx" });
   console.log("Refresh token saved to the private output file.");

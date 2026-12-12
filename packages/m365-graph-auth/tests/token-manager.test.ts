@@ -44,6 +44,17 @@ describe("Microsoft 365 feature policy", () => {
     ]);
   });
 
+  it("keeps rule scopes opt-in and requests both names only for rule writers", () => {
+    expect(deriveAllowedGraphScopes(DEFAULT_M365_FEATURES).join()).not.toContain("MailboxSettings");
+    expect(deriveAllowedGraphScopes(["inbox-rules-read"])).toEqual(["MailboxSettings.Read"]);
+    expect(deriveAllowedGraphScopes(["inbox-rules-write"])).toEqual([
+      "MailboxSettings.ReadWrite", "MailboxSettings.Read",
+    ]);
+    expect(inferM365FeaturesFromScopes(["mailboxsettings.readwrite"])).toEqual({
+      features: ["inbox-rules-write"], unknownScopes: [],
+    });
+  });
+
   it("infers only features represented by exact known scope names", () => {
     expect(inferM365FeaturesFromScopes([
       "mail.read",
@@ -73,6 +84,17 @@ describe("GraphTokenManager", () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(String(request.mock.calls[0][0].body)).toContain("scope=mail.read");
     expect(String(request.mock.calls[0][0].body)).not.toContain("client_secret");
+  });
+
+  it("keeps OAuth tokens for rule reads, writes and ordinary mail separate", async () => {
+    const request = vi.fn<HttpRequest>(async ({ body }) => response({
+      access_token: new URLSearchParams(String(body)).get("scope"),
+    }));
+    const manager = new GraphTokenManager({ clientId: "client", refreshToken: "refresh", request });
+    for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite", "Mail.Read", "MailboxSettings.Read"]) {
+      expect(await manager.getAccessToken([scope])).toBe(scope);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("serializes refreshes across different scope sets", async () => {

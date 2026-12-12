@@ -129,7 +129,7 @@ function getAuthConfigError(config: OutlookCalendarConfig): string | undefined {
   return undefined;
 }
 
-function tokenManagerKey(config: OutlookCalendarConfig): string {
+export function tokenManagerKey(config: OutlookCalendarConfig): string {
   const mode = config.tokenBrokerUrl ? "broker" : "direct";
   const identity = config.tokenBrokerUrl
     ? {

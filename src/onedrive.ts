@@ -13,7 +13,7 @@ const FILES_READ = ["Files.Read"] as const;
 const FILES_WRITE = ["Files.ReadWrite"] as const;
 
 function filesReadScopes(config: OutlookConfig): readonly ["Files.Read"] | readonly ["Files.ReadWrite"] {
-  return isM365FeatureEnabled(config.features, "onedrive-write")
+  return isM365FeatureEnabled(config.features, "Files.ReadWrite")
     ? FILES_WRITE
     : FILES_READ;
 }
@@ -335,7 +335,7 @@ async function fileContent(config: OutlookConfig, params: DriveAddress, maxBytes
   const item = await checkedItem(config, token, params);
   if (!item.file || item.folder || item.remoteItem) throw new Error("Expected a local OneDrive file");
   if (textOnly && !/\.(txt|md|markdown|csv|tsv|json|jsonl|xml|yaml|yml|log|html|css|js|ts|py|sh|sql|ini|toml)$/i.test(item.name ?? "")) {
-    throw new Error("Unsupported text format; use onedrive_download for binary documents");
+    throw new Error("Unsupported text format; use m365_files_download for binary documents");
   }
   if (typeof item.size !== "number" || item.size < 0 || item.size > maxBytes) throw new Error(`File size must be known and at most ${maxBytes} bytes`);
   // Use the verified ID: avoids both path substitution and the missing :/content bug.

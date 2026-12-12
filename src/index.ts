@@ -22,6 +22,7 @@ import { Value } from "@sinclair/typebox/value";
 import packageJson from "../package.json" with { type: "json" };
 import {
   DEFAULT_TOKEN_BROKER_URL,
+  M365_FEATURES,
   isM365FeatureEnabled,
   parseM365Features,
   type M365Feature,
@@ -103,7 +104,7 @@ const mailAttachmentAccess = Type.Object({
 function permittedReportDirectories(
   policy: Static<typeof mailAttachmentAccess> | undefined, tool: string, ctx: ToolCallContext,
 ): string[] {
-  const action = tool === "outlook_send" ? "send" : tool === "outlook_save_draft" ? "draft" : undefined;
+  const action = tool === "m365_mail_send" ? "send" : tool === "m365_mail_save_draft" ? "draft" : undefined;
   if (!action || !policy || !Value.Check(mailAttachmentAccess, policy) ||
       !policy.actions.includes(action) || policy.agent === "*" || policy.agent !== ctx.agentId) return [];
   if (policy.sessionKey && policy.sessionKey !== ctx.sessionKey) return [];
@@ -144,13 +145,18 @@ const destructiveOperationConfig = {
   })),
 };
 
+const featureList = Type.Array(Type.String(), {
+  description: "Local feature selectors using Graph spelling. Files and Inbox rules require opt-in. " +
+    "These do not grant consent. Supported values include " + M365_FEATURES.join(", ") + ".",
+});
+
 const accountSchema = Type.Object({
   ...destructiveOperationConfig,
   ...fileSourceConfig,
   agents: Type.Array(Type.String(), { minItems: 1 }),
   tokenBrokerUrl: Type.String({ minLength: 1 }),
   tokenBrokerSecret: secretInputSchema(Type.String({ minLength: 1 })),
-  features: Type.Array(Type.String()),
+  features: featureList,
   familyCalendarNames: Type.Optional(Type.Array(Type.String())),
   maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
   personalCalendarNames: Type.Optional(Type.Array(Type.String())),
@@ -175,11 +181,7 @@ const createBaseEntry = definePlugin({
     tenant: Type.Optional(Type.String({ description: "Microsoft OAuth tenant (default: consumers)" })),
     tokenBrokerUrl: Type.Optional(Type.String({ description: "Authoritative Microsoft 365 token broker URL" })),
     tokenBrokerSecret: Type.Optional(secretInputSchema(Type.String({ description: "Bearer secret used to authenticate to the token broker" }))),
-    features: Type.Optional(
-      Type.Array(Type.String(), {
-        description: "Microsoft 365 features to register. OneDrive and Inbox rules require explicit enablement.",
-      }),
-    ),
+    features: Type.Optional(featureList),
     oneDriveDeniedPaths: Type.Optional(Type.Array(Type.String(), { description: "Denied OneDrive paths and descendants. Enables fail-closed reads and disables OneDrive writes." })),
     personalCalendarNames: Type.Optional(
       Type.Array(Type.String(), { description: "Additional personal calendar names to match." }),
@@ -198,7 +200,7 @@ const createBaseEntry = definePlugin({
 
   tools: (tool) => [
     ...ruleTools.map(({ operation, parameters, description }) => tool({
-      name: `outlook_inbox_rules_${operation}`,
+      name: `m365_mailbox_rules_${operation}`,
       label: `Outlook Inbox rules — ${operation}`,
       description,
       parameters,
@@ -212,7 +214,7 @@ const createBaseEntry = definePlugin({
     // -------------------------------------------------------------------------
 
     tool({
-      name: "outlook_inbox",
+      name: "m365_mail_list_inbox",
       label: "Outlook Inbox",
       description: "List recent messages from the Outlook inbox, or any other mail folder.",
       parameters: Type.Object({
@@ -230,7 +232,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_search",
+      name: "m365_mail_search",
       label: "Outlook Search",
       description: "Search Outlook messages by query text, sender, subject, or date range.",
       parameters: Type.Object({
@@ -251,7 +253,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_read",
+      name: "m365_mail_read",
       label: "Outlook Read",
       description: "Read a specific Outlook message by its ID, including full body content.",
       parameters: Type.Object({
@@ -267,7 +269,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_save_attachments",
+      name: "m365_mail_save_attachments",
       label: "Outlook Save Attachments",
       description: "Save Outlook attachments as new files in this account's configured directory.",
       parameters: Type.Object({
@@ -285,7 +287,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_save_draft",
+      name: "m365_mail_save_draft",
       label: "Outlook Save Draft",
       description: "Save a draft email to the Outlook Drafts folder. All fields are optional — useful for saving a partial draft before sending.",
       parameters: Type.Object({
@@ -307,7 +309,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_send",
+      name: "m365_mail_send",
       label: "Outlook Send",
       description: "Send a plain-text email via Outlook, with optional file attachments.",
       parameters: Type.Object({
@@ -330,7 +332,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_reply",
+      name: "m365_mail_reply",
       label: "Outlook Reply",
       description: "Reply to an existing Outlook message with proper threading. Handles In-Reply-To and References headers automatically via Microsoft Graph.",
       parameters: Type.Object({
@@ -349,7 +351,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_forward",
+      name: "m365_mail_forward",
       label: "Outlook Forward",
       description: "Forward an existing Outlook message to new recipients.",
       parameters: Type.Object({
@@ -367,7 +369,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_move",
+      name: "m365_mail_move",
       label: "Outlook Move",
       description: "Move an Outlook message to a different mail folder.",
       parameters: Type.Object({
@@ -384,7 +386,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_flag",
+      name: "m365_mail_flag",
       label: "Outlook Flag",
       description: "Flag, complete, or unflag an Outlook message.",
       parameters: Type.Object({
@@ -401,7 +403,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_mark",
+      name: "m365_mail_mark",
       label: "Outlook Mark",
       description: "Mark an Outlook message as read/unread, flagged/unflagged, or set importance in a single call.",
       parameters: Type.Object({
@@ -420,7 +422,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_label",
+      name: "m365_mail_label",
       label: "Outlook Label",
       description: "Add or remove Outlook categories (color-coded labels) from a message.",
       parameters: Type.Object({
@@ -438,7 +440,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_delete",
+      name: "m365_mail_delete",
       label: "Outlook Delete",
       description: "Delete an Outlook message. Soft delete (moves to Deleted Items) by default; use permanent=true for irrecoverable deletion.",
       parameters: Type.Object({
@@ -455,7 +457,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_folders",
+      name: "m365_mail_manage_folders",
       label: "Outlook Folders",
       description: "List all Outlook mail folders with their IDs. Optionally create a new folder at the root level.",
       parameters: Type.Object({
@@ -475,7 +477,7 @@ const createBaseEntry = definePlugin({
     // -------------------------------------------------------------------------
 
     tool({
-      name: "outlook_task_lists",
+      name: "m365_tasks_list_task_lists",
       label: "Outlook Task Lists",
       description: "List Microsoft To Do / Outlook task lists available on the account.",
       parameters: Type.Object({}),
@@ -489,7 +491,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_tasks",
+      name: "m365_tasks_list",
       label: "Outlook Tasks",
       description: "List tasks from a Microsoft To Do list.",
       parameters: Type.Object({
@@ -507,7 +509,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_create_task",
+      name: "m365_tasks_create",
       label: "Outlook Create Task",
       description: "Create a Microsoft To Do task, optionally with due/reminder dates.",
       parameters: Type.Object({
@@ -528,7 +530,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_update_task",
+      name: "m365_tasks_update",
       label: "Outlook Update Task",
       description: "Update an existing Microsoft To Do task.",
       parameters: Type.Object({
@@ -551,7 +553,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_complete_task",
+      name: "m365_tasks_complete",
       label: "Outlook Complete Task",
       description: "Mark a Microsoft To Do task as completed.",
       parameters: Type.Object({
@@ -568,7 +570,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_delete_task",
+      name: "m365_tasks_delete",
       label: "Outlook Delete Task",
       description: "Delete a Microsoft To Do task.",
       parameters: Type.Object({
@@ -589,9 +591,9 @@ const createBaseEntry = definePlugin({
     // -------------------------------------------------------------------------
 
     tool({
-      name: "outlook_calendar_fetch",
+      name: "m365_calendars_fetch",
       label: "Outlook Calendar",
-      description: "Fetch a rolling window of upcoming events from Outlook personal, family, or combined calendars via Microsoft Graph. For specific dates or conflict checks, use outlook_query_events with after and before.",
+      description: "Fetch a rolling window of upcoming events from Outlook personal, family, or combined calendars via Microsoft Graph. For specific dates or conflict checks, use m365_calendars_query_events with after and before.",
       parameters: Type.Object({
         calendar: Type.Optional(Type.Union([Type.Literal("personal"), Type.Literal("family"), Type.Literal("all")], { description: "Which calendar to fetch: personal, family, or all (default: all)." })),
         days: Type.Optional(Type.Integer({ description: "Number of days ahead to fetch events for (default: 7)." })),
@@ -622,7 +624,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_create_event",
+      name: "m365_calendars_create_event",
       label: "Outlook Create Event",
       description: "Create a new event on an Outlook personal or family calendar.",
       parameters: Type.Object({
@@ -650,11 +652,11 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_update_event",
+      name: "m365_calendars_update_event",
       label: "Outlook Update Event",
-      description: "Update an existing Outlook calendar event by event ID. Get the event ID from outlook_calendar_fetch.",
+      description: "Update an existing Outlook calendar event by event ID. Get the event ID from m365_calendars_fetch.",
       parameters: Type.Object({
-        event_id: Type.String({ description: "Graph event ID from outlook_calendar_fetch." }),
+        event_id: Type.String({ description: "Graph event ID from m365_calendars_fetch." }),
         subject: Type.Optional(Type.String({ description: "New event title." })),
         start: Type.Optional(Type.String({ description: "New start datetime in ISO format." })),
         end: Type.Optional(Type.String({ description: "New end datetime in ISO format." })),
@@ -683,11 +685,11 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_delete_event",
+      name: "m365_calendars_delete_event",
       label: "Outlook Delete Event",
       description: "Delete one Outlook event. Requires account opt-in and a matching target confirmation; ask the user first.",
       parameters: Type.Object({
-        event_id: Type.String({ description: "Graph event ID to delete. Get this from outlook_calendar_fetch." }),
+        event_id: Type.String({ description: "Graph event ID to delete. Get this from m365_calendars_fetch." }),
         confirm_event_id: Type.String({ description: "Repeat the exact event ID to confirm the target. Ask the user before deleting." }),
       }),
       async execute(params, config, ctx) {
@@ -704,7 +706,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_meeting",
+      name: "m365_calendars_create_meeting",
       label: "Outlook Create Meeting",
       description: "Create a calendar meeting invite via Microsoft Graph and send invitations to attendees.",
       parameters: Type.Object({
@@ -732,7 +734,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "outlook_query_events",
+      name: "m365_calendars_query_events",
       label: "Outlook Query Events",
       description: "Query Outlook personal or family events directly via Microsoft Graph. For scheduling and availability, set calendar, after, and before to query the exact date range, including future dates. Date ranges page through recurring and overlapping events. Also supports filtering by title, attendee email, or iCalUId.",
       parameters: Type.Object({
@@ -761,7 +763,7 @@ const createBaseEntry = definePlugin({
     // -------------------------------------------------------------------------
 
     tool({
-      name: "outlook_search_store",
+      name: "m365_mail_search_store",
       label: "Outlook Search Store",
       description: "Query the local SQLite mail cache for fast message lookup without hitting the Graph API. Returns graph_id (for reply/forward), internet_message_id (for threading), sender, subject, and date. Only available when M365_MAIL_STORE_PATH is configured.",
       parameters: Type.Object({
@@ -805,7 +807,7 @@ const createBaseEntry = definePlugin({
     // -------------------------------------------------------------------------
 
     tool({
-      name: "onedrive_list",
+      name: "m365_files_list",
       label: "OneDrive List",
       description: "List files and folders in the OneDrive root or a folder addressed by item ID or path.",
       parameters: Type.Object({
@@ -824,7 +826,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_search",
+      name: "m365_files_search",
       label: "OneDrive Search",
       description: "Search OneDrive files and folders by name or content.",
       parameters: Type.Object({
@@ -842,7 +844,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_metadata",
+      name: "m365_files_metadata",
       label: "OneDrive Metadata",
       description: "Get metadata for the OneDrive root or an item addressed by ID or path.",
       parameters: Type.Object({
@@ -859,7 +861,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_read",
+      name: "m365_files_read",
       label: "OneDrive Read",
       description: "Read bounded UTF-8 text files up to 1 MiB. Office, PDF and binary formats are not supported.",
       parameters: Type.Object({
@@ -875,7 +877,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_download",
+      name: "m365_files_download",
       label: "OneDrive Download",
       description: "Save a new file under this account's opt-in download directory. Never replaces files.",
       parameters: Type.Object({
@@ -893,7 +895,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_upload",
+      name: "m365_files_upload",
       label: "OneDrive Upload",
       description: "Upload a local file up to 4 MiB to OneDrive.",
       parameters: Type.Object({
@@ -913,7 +915,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_create_folder",
+      name: "m365_files_create_folder",
       label: "OneDrive Create Folder",
       description: "Create a OneDrive folder without replacing an existing item.",
       parameters: Type.Object({
@@ -931,7 +933,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_move",
+      name: "m365_files_move",
       label: "OneDrive Move or Rename",
       description: "Move or rename a OneDrive item addressed by item ID or path.",
       parameters: Type.Object({
@@ -951,7 +953,7 @@ const createBaseEntry = definePlugin({
     }),
 
     tool({
-      name: "onedrive_delete",
+      name: "m365_files_delete",
       label: "OneDrive Delete",
       description: "Delete a OneDrive item addressed by item ID or path.",
       parameters: Type.Object({
@@ -972,17 +974,17 @@ const createBaseEntry = definePlugin({
     async execute(params, rawConfig, ctx) {
       const config = rawConfig as Parameters<typeof selectAccount>[0];
       try {
-        const ruleTool = definition.name.startsWith("outlook_inbox_rules_");
+        const ruleTool = definition.name.startsWith("m365_mailbox_rules_");
         const account = selectAccount(config, ctx, ruleTool);
         const selected = account?.config ?? config;
         if (config.accounts || config.defaultAgents || ruleTool) {
           const required = TOOL_REQUIRED_FEATURE[definition.name as keyof typeof TOOL_REQUIRED_FEATURE];
-          const defaultOnly = definition.name === "outlook_search_store" || definition.name === "outlook_meeting";
+          const defaultOnly = definition.name === "m365_mail_search_store" || definition.name === "m365_calendars_create_meeting";
           if ((account && defaultOnly) || !required || !isM365FeatureEnabled(configuredFeatures(selected), required)) {
             return { error: "Tool unavailable for this Microsoft 365 account" };
           }
         }
-        if (!["outlook_save_attachments", "outlook_save_draft", "outlook_send", "onedrive_upload", "onedrive_download"].includes(definition.name)) {
+        if (!["m365_mail_save_attachments", "m365_mail_save_draft", "m365_mail_send", "m365_files_upload", "m365_files_download"].includes(definition.name)) {
           return await definition.execute(params, selected, ctx);
         }
         // Only pass file policies into the transfer layer, never sibling credentials.
@@ -999,7 +1001,7 @@ const createBaseEntry = definePlugin({
           reportDirectories: permittedReportDirectories(selected.mailAttachmentAccess, definition.name, ctx),
           accounts: [...accounts, { directTokenStatePath: resolveConfig(config).directTokenStatePath }],
         };
-        if (definition.name === "outlook_save_attachments") {
+        if (definition.name === "m365_mail_save_attachments") {
           await checkIsolation(scope.accounts, scope.workspace);
         }
         const scoped = { ...selected, [transferContext]: scope };
@@ -1012,49 +1014,49 @@ const createBaseEntry = definePlugin({
 });
 
 export const TOOL_REQUIRED_FEATURE = {
-  outlook_inbox: "mail-read",
-  outlook_inbox_rules_create: "inbox-rules-write",
-  outlook_inbox_rules_delete: "inbox-rules-write",
-  outlook_inbox_rules_disable: "inbox-rules-write",
-  outlook_inbox_rules_enable: "inbox-rules-write",
-  outlook_inbox_rules_get: "inbox-rules-read",
-  outlook_inbox_rules_list: "inbox-rules-read",
-  outlook_inbox_rules_update: "inbox-rules-write",
-  outlook_search: "mail-read",
-  outlook_read: "mail-read",
-  outlook_save_attachments: "mail-read",
-  outlook_save_draft: "mail-write",
-  outlook_send: "mail-send",
-  outlook_reply: "mail-send",
-  outlook_forward: "mail-send",
-  outlook_move: "mail-write",
-  outlook_flag: "mail-write",
-  outlook_mark: "mail-write",
-  outlook_label: "mail-write",
-  outlook_delete: "mail-write",
-  outlook_folders: "mail-write",
-  outlook_task_lists: "tasks-read",
-  outlook_tasks: "tasks-read",
-  outlook_create_task: "tasks-write",
-  outlook_update_task: "tasks-write",
-  outlook_complete_task: "tasks-write",
-  outlook_delete_task: "tasks-write",
-  outlook_calendar_fetch: "calendar-read",
-  outlook_create_event: "calendar-write",
-  outlook_update_event: "calendar-write",
-  outlook_delete_event: "calendar-write",
-  outlook_meeting: "calendar-write",
-  outlook_query_events: "calendar-read",
-  onedrive_read: "onedrive-read",
-  onedrive_list: "onedrive-read",
-  onedrive_search: "onedrive-read",
-  onedrive_metadata: "onedrive-read",
-  onedrive_download: "onedrive-read",
-  onedrive_upload: "onedrive-write",
-  onedrive_create_folder: "onedrive-write",
-  onedrive_move: "onedrive-write",
-  onedrive_delete: "onedrive-write",
-  outlook_search_store: "mail-read",
+  m365_mail_list_inbox: "Mail.Read",
+  m365_mailbox_rules_create: "MailboxSettings.ReadWrite",
+  m365_mailbox_rules_delete: "MailboxSettings.ReadWrite",
+  m365_mailbox_rules_disable: "MailboxSettings.ReadWrite",
+  m365_mailbox_rules_enable: "MailboxSettings.ReadWrite",
+  m365_mailbox_rules_get: "MailboxSettings.Read",
+  m365_mailbox_rules_list: "MailboxSettings.Read",
+  m365_mailbox_rules_update: "MailboxSettings.ReadWrite",
+  m365_mail_search: "Mail.Read",
+  m365_mail_read: "Mail.Read",
+  m365_mail_save_attachments: "Mail.Read",
+  m365_mail_save_draft: "Mail.ReadWrite",
+  m365_mail_send: "Mail.Send",
+  m365_mail_reply: "Mail.Send",
+  m365_mail_forward: "Mail.Send",
+  m365_mail_move: "Mail.ReadWrite",
+  m365_mail_flag: "Mail.ReadWrite",
+  m365_mail_mark: "Mail.ReadWrite",
+  m365_mail_label: "Mail.ReadWrite",
+  m365_mail_delete: "Mail.ReadWrite",
+  m365_mail_manage_folders: "Mail.ReadWrite",
+  m365_tasks_list_task_lists: "Tasks.Read",
+  m365_tasks_list: "Tasks.Read",
+  m365_tasks_create: "Tasks.ReadWrite",
+  m365_tasks_update: "Tasks.ReadWrite",
+  m365_tasks_complete: "Tasks.ReadWrite",
+  m365_tasks_delete: "Tasks.ReadWrite",
+  m365_calendars_fetch: "Calendars.Read",
+  m365_calendars_create_event: "Calendars.ReadWrite",
+  m365_calendars_update_event: "Calendars.ReadWrite",
+  m365_calendars_delete_event: "Calendars.ReadWrite",
+  m365_calendars_create_meeting: "Calendars.ReadWrite",
+  m365_calendars_query_events: "Calendars.Read",
+  m365_files_read: "Files.Read",
+  m365_files_list: "Files.Read",
+  m365_files_search: "Files.Read",
+  m365_files_metadata: "Files.Read",
+  m365_files_download: "Files.Read",
+  m365_files_upload: "Files.ReadWrite",
+  m365_files_create_folder: "Files.ReadWrite",
+  m365_files_move: "Files.ReadWrite",
+  m365_files_delete: "Files.ReadWrite",
+  m365_mail_search_store: "Mail.Read",
 } as const satisfies Record<string, M365Feature>;
 
 function configuredFeatures(config: Record<string, unknown> | undefined): M365Feature[] {

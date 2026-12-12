@@ -1,47 +1,47 @@
 const FEATURE_POLICY = /** @type {const} */ ({
-  "mail-read": {
+  "Mail.Read": {
     scopes: ["Mail.Read"],
     implies: [],
   },
-  "mail-write": {
+  "Mail.ReadWrite": {
     scopes: ["Mail.ReadWrite"],
-    implies: ["mail-read"],
+    implies: ["Mail.Read"],
   },
-  "mail-send": {
+  "Mail.Send": {
     scopes: ["Mail.Send"],
     implies: [],
   },
-  "inbox-rules-read": {
+  "MailboxSettings.Read": {
     scopes: ["MailboxSettings.Read"],
     implies: [],
   },
-  "inbox-rules-write": {
+  "MailboxSettings.ReadWrite": {
     scopes: ["MailboxSettings.ReadWrite"],
-    implies: ["inbox-rules-read"],
+    implies: ["MailboxSettings.Read"],
   },
-  "calendar-read": {
+  "Calendars.Read": {
     scopes: ["Calendars.Read"],
     implies: [],
   },
-  "calendar-write": {
+  "Calendars.ReadWrite": {
     scopes: ["Calendars.ReadWrite"],
-    implies: ["calendar-read"],
+    implies: ["Calendars.Read"],
   },
-  "tasks-read": {
+  "Tasks.Read": {
     scopes: ["Tasks.Read"],
     implies: [],
   },
-  "tasks-write": {
+  "Tasks.ReadWrite": {
     scopes: ["Tasks.ReadWrite"],
-    implies: ["tasks-read"],
+    implies: ["Tasks.Read"],
   },
-  "onedrive-read": {
+  "Files.Read": {
     scopes: ["Files.Read"],
     implies: [],
   },
-  "onedrive-write": {
+  "Files.ReadWrite": {
     scopes: ["Files.ReadWrite"],
-    implies: ["onedrive-read"],
+    implies: ["Files.Read"],
   },
 });
 
@@ -59,12 +59,16 @@ export const M365_FEATURES = Object.freeze(
   /** @type {M365Feature[]} */ (Object.keys(M365_FEATURE_POLICY)),
 );
 
+// Feature inputs use Graph spelling. Only the configured feature policy enables
+// tools. A token's grants never populate plugin or broker configuration.
+const featureNames = new Map(M365_FEATURES.map(name => [name.toLowerCase(), name]));
+
 export const DEFAULT_M365_FEATURES = Object.freeze(
   /** @type {const} */ ([
-    "calendar-write",
-    "mail-write",
-    "mail-send",
-    "tasks-write",
+    "Calendars.ReadWrite",
+    "Mail.ReadWrite",
+    "Mail.Send",
+    "Tasks.ReadWrite",
   ]),
 );
 
@@ -91,15 +95,16 @@ export function normalizeM365Features(values) {
     if (typeof value !== "string") {
       throw new TypeError("Microsoft 365 features must be strings");
     }
-    const feature = value.trim().toLowerCase();
-    if (!feature) continue;
-    if (!Object.prototype.hasOwnProperty.call(M365_FEATURE_POLICY, feature)) {
-      unknown.push(feature);
+    const key = value.trim().toLowerCase();
+    if (!key) continue;
+    const feature = featureNames.get(key);
+    if (!feature) {
+      unknown.push(key);
       continue;
     }
     if (!seen.has(feature)) {
       seen.add(feature);
-      normalized.push(/** @type {M365Feature} */ (feature));
+      normalized.push(feature);
     }
   }
 

@@ -14,7 +14,7 @@ function fixtureAccount(id: string) {
     logPath: join(scratch, id + ".log"),
     brokerSecretEnv: `${id}_SECRET`,
     clientStateEnv: `${id}_STATE`,
-    features: ["mail-write"],
+    features: ["Mail.ReadWrite"],
     allowedAgents: [id] as string[] | undefined,
     notify: { channel: "test", target: id },
     legacyTokenPath: id === "first",
@@ -42,6 +42,15 @@ describe("multi-account service config", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it("isolates account features and refuses legacy values in both broker inputs", () => {
+    const [first, second] = load(undefined, { ...fixtureAccount("second"), features: ["files.read"] });
+    expect(first?.features).toEqual(["Mail.ReadWrite"]);
+    expect(second?.features).toEqual(["Files.Read"]);
+    expect(() => load(undefined, { ...fixtureAccount("second"), features: ["onedrive-read"] })).toThrow(/Unknown/);
+    vi.stubEnv("M365_FEATURES", "mail-write");
+    expect(() => load()).toThrow(/Unknown/);
   });
 
   it("inherits the existing cache only for the legacy token account", () => {

@@ -58,7 +58,7 @@ const CALENDAR_DEFAULTS: Record<string, string[]> = {
 const TASK_LIST_DEFAULTS = ["tasks", "to do"];
 
 function taskReadScopes(config: OutlookCalendarConfig): readonly string[] {
-  return isM365FeatureEnabled(config.features, "tasks-write")
+  return isM365FeatureEnabled(config.features, "Tasks.ReadWrite")
     ? SCOPES.tasksWrite
     : SCOPES.tasksRead;
 }
@@ -889,7 +889,7 @@ export async function queryEvents(
     }).toString();
 
     // Without an explicit calendar this queries the default calendar only.
-    // "personal"/"family" resolve by name the same way outlook_calendar_fetch does.
+    // "personal"/"family" resolve by name the same way m365_calendars_fetch does.
     const viewPath = `${calendarBase}/calendarView?${qp}`;
 
     const rows = await readCalendarView(token, viewPath, { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` });

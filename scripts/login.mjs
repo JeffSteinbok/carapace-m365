@@ -8,7 +8,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import {
   DEFAULT_M365_FEATURES,
-  M365_FEATURE_POLICY,
   M365_FEATURES,
   deriveAllowedGraphScopes,
   inferM365FeaturesFromScopes,
@@ -34,7 +33,7 @@ function printHelp() {
 
 Usage:
   npm run login -- --token-file <new-private-file>
-  npm run login -- --features mail-read,mail-send
+  npm run login -- --features Mail.Read,Mail.Send
   npm run login -- --scopes "Mail.Read Files.Read"
 
 Options:
@@ -66,7 +65,7 @@ if (hasArg("help")) {
 if (hasArg("list-features")) {
   for (const feature of M365_FEATURES) {
     console.log(
-      `${feature.padEnd(16)} ${M365_FEATURE_POLICY[feature].scopes.join(" ")}`,
+      `${feature.padEnd(26)} ${deriveAllowedGraphScopes([feature]).join(" ")}`,
     );
   }
   process.exit(0);
@@ -254,7 +253,7 @@ async function saveToken(tokens) {
   }
   // Rotation verifies the whole grant separately. Never seed a new rules
   // account with a partial grant that can break existing features.
-  if (inferred.features.some(feature => feature.startsWith("inbox-rules-"))) {
+  if (inferred.features.some(feature => feature === "MailboxSettings.Read" || feature === "MailboxSettings.ReadWrite")) {
     const granted = new Set(tokens.scope?.toLowerCase().split(/\s+/));
     if (delegatedScopes.some(scope => !granted.has(scope.toLowerCase()))) {
       throw new Error("Microsoft did not grant all requested scopes");

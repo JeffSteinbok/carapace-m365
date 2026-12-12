@@ -85,8 +85,8 @@ const familyJeff = { agentId: "family", messageChannel: "imessage", requesterSen
 describe("registration", () => {
   it("forwards the tool name through the feature filter", async () => {
     const { tools, opts } = await loadPlugin({});
-    expect(typeof tools.outlook_calendar_fetch).toBe("function");
-    expect(opts.outlook_calendar_fetch).toEqual({ name: "outlook_calendar_fetch" });
+    expect(typeof tools.m365_calendars_fetch).toBe("function");
+    expect(opts.m365_calendars_fetch).toEqual({ name: "m365_calendars_fetch" });
   });
 });
 
@@ -94,24 +94,24 @@ describe("without an access block", () => {
   it("allows every calendar to every caller", async () => {
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200], [EVENTS, 200]);
     const { tools } = await loadPlugin({});
-    const data = text(await tools.outlook_calendar_fetch(family).execute("id", { calendar: "all" }));
+    const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "all" }));
     expect(Object.keys(data).sort()).toEqual(["family", "personal"]);
   });
 
   it("does not look up the event calendar before update/delete", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], ["", 204]);
     const { tools } = await loadPlugin({ allowCalendarDeletion: true });
-    const data = text(await tools.outlook_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
+    const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
     expect(data.success).toBe(true);
     expect(spy.mock.calls.map((c) => String(c[0]))).not.toContainEqual(expect.stringContaining("/calendar?"));
   });
 });
 
-describe("outlook_calendar_fetch", () => {
+describe("m365_calendars_fetch", () => {
   it("denies a calendar the caller may not read, without calling Graph", async () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_calendar_fetch(family).execute("id", { calendar: "personal" }));
+    const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "personal" }));
     expect(data).toEqual({ error: 'Access denied: agent "family" (no sender) may not read calendar "personal"' });
     expect(spy).not.toHaveBeenCalled();
   });
@@ -119,7 +119,7 @@ describe("outlook_calendar_fetch", () => {
   it("'all' returns only the readable calendars", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_calendar_fetch(family).execute("id", { calendar: "all" }));
+    const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "all" }));
     expect(data.family.count).toBe(1);
     expect(data.personal).toBeUndefined();
     expect(data.omitted_calendars).toEqual(["personal"]);
@@ -128,7 +128,7 @@ describe("outlook_calendar_fetch", () => {
 
   it("'all' errors only when nothing is readable", async () => {
     const { tools } = await loadPlugin({ access: { calendars: {} } });
-    const data = text(await tools.outlook_calendar_fetch(main).execute("id", {}));
+    const data = text(await tools.m365_calendars_fetch(main).execute("id", {}));
     expect(data.error).toContain('may not read calendar "personal"');
     expect(data.error).toContain('may not read calendar "family"');
   });
@@ -136,60 +136,60 @@ describe("outlook_calendar_fetch", () => {
   it("allows by sender group", async () => {
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_calendar_fetch(familyJeff).execute("id", { calendar: "personal" }));
+    const data = text(await tools.m365_calendars_fetch(familyJeff).execute("id", { calendar: "personal" }));
     expect(data.personal.count).toBe(1);
   });
 
   it("the standalone/static execute (no context) is treated as a senderless, agentless caller", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_calendar_fetch.execute("id", { calendar: "personal" }));
+    const data = text(await tools.m365_calendars_fetch.execute("id", { calendar: "personal" }));
     expect(data.error).toBe('Access denied: unknown agent (no sender) may not read calendar "personal"');
   });
 });
 
-describe("outlook_query_events", () => {
+describe("m365_calendars_query_events", () => {
   it("treats a missing calendar as the personal (default) calendar", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_query_events(family).execute("id", { text: "x" }));
+    const data = text(await tools.m365_calendars_query_events(family).execute("id", { text: "x" }));
     expect(data.error).toContain('read calendar "personal"');
   });
 
   it("checks uid lookups too, and scopes them to the named calendar", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    expect(text(await tools.outlook_query_events(family).execute("id", { uid: "u1" })).error).toContain("Access denied");
+    expect(text(await tools.m365_calendars_query_events(family).execute("id", { uid: "u1" })).error).toContain("Access denied");
 
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
-    const data = text(await tools.outlook_query_events(family).execute("id", { uid: "u1", calendar: "family" }));
+    const data = text(await tools.m365_calendars_query_events(family).execute("id", { uid: "u1", calendar: "family" }));
     expect(data.events).toHaveLength(1);
     expect(String(spy.mock.calls[2][0])).toContain("/me/calendars/fam-1/events?$filter=iCalUId");
   });
 });
 
 describe("writes", () => {
-  it("outlook_create_event defaults to personal and requires write", async () => {
+  it("m365_calendars_create_event defaults to personal and requires write", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_create_event(familyJeff).execute("id", { subject: "x", start: "2026-08-01T10:00" }));
+    const data = text(await tools.m365_calendars_create_event(familyJeff).execute("id", { subject: "x", start: "2026-08-01T10:00" }));
     expect(data.error).toBe('Access denied: agent "family" / sender +14255550100 may not write calendar "personal"');
   });
 
-  it("outlook_create_event on family is allowed for anyone", async () => {
+  it("m365_calendars_create_event on family is allowed for anyone", async () => {
     const created = { id: "evt-new", subject: "x", start: { dateTime: "2026-08-01T17:00:00Z" } };
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify(created), 201]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_create_event(family).execute("id", { subject: "x", start: "2026-08-01T10:00", calendar: "family" }));
+    const data = text(await tools.m365_calendars_create_event(family).execute("id", { subject: "x", start: "2026-08-01T10:00", calendar: "family" }));
     expect(data.success).toBe(true);
   });
 
-  it("outlook_meeting requires write on personal", async () => {
+  it("m365_calendars_create_meeting requires write on personal", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_meeting(family).execute("id", { to: "a@b.c", subject: "x", start: "2026-08-01T10:00" }));
+    const data = text(await tools.m365_calendars_create_meeting(family).execute("id", { to: "a@b.c", subject: "x", start: "2026-08-01T10:00" }));
     expect(data.error).toContain('write calendar "personal"');
   });
 
   it("update/delete look up the event's calendar and deny personal events for other agents", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1", name: "Calendar" }), 200], [CALENDARS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS, allowCalendarDeletion: true });
-    const data = text(await tools.outlook_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
+    const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
     expect(data.error).toBe('Access denied: agent "family" (no sender) may not write calendar "personal"');
     expect(String(spy.mock.calls[1][0])).toContain("/me/events/evt1/calendar?$select=id,name");
     // No DELETE was issued.
@@ -199,21 +199,21 @@ describe("writes", () => {
   it("update/delete allow family events", async () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "fam-1", name: "Your Family" }), 200], [CALENDARS, 200], ["", 204]);
     const { tools } = await loadPlugin({ access: ACCESS, allowCalendarDeletion: true });
-    const data = text(await tools.outlook_delete_event(family).execute("id", { event_id: "evt2", confirm_event_id: "evt2" }));
+    const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt2", confirm_event_id: "evt2" }));
     expect(data.success).toBe(true);
   });
 
   it("update/delete deny events on unlisted calendars", async () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "bday-1", name: "Birthdays" }), 200], [CALENDARS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_update_event(main).execute("id", { event_id: "evt3", subject: "y" }));
+    const data = text(await tools.m365_calendars_update_event(main).execute("id", { event_id: "evt3", subject: "y" }));
     expect(data.error).toBe('Access denied: agent "main" (no sender) may not write calendar "other:Birthdays"');
   });
 
   it("update/delete deny when the event cannot be resolved", async () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ error: { message: "The specified object was not found in the store." } }), 404]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.outlook_update_event(main).execute("id", { event_id: "nope", subject: "y" }));
+    const data = text(await tools.m365_calendars_update_event(main).execute("id", { event_id: "nope", subject: "y" }));
     expect(data.error).toContain("could not determine the calendar");
   });
 });
@@ -229,7 +229,7 @@ describe("mapped broker accounts", () => {
     });
     const primary = paths("primary");
     const other = paths("other");
-    const features = ["mail-send", "onedrive-read"];
+    const features = ["Mail.Send", "Files.Read"];
     const setup = (localTransfers?: object) => loadPlugin({
       defaultAgents: ["main"], features, localTransfers: primary,
       tokenBrokerUrl: "https://first.example.invalid/token", tokenBrokerSecret: "first-test",
@@ -257,23 +257,23 @@ describe("mapped broker accounts", () => {
       const request = mockHttpsSeq([TOKEN, 200], ["", 202], [TOKEN, 200],
         [JSON.stringify({ id: "drive-id", name: file, size: 5, file: {} }), 200], ["hello", 200]);
       const missing = (await setup()).tools;
-      expect(text(await missing.outlook_send(host).execute("id", params(first))).error).toContain("disabled");
+      expect(text(await missing.m365_mail_send(host).execute("id", params(first))).error).toContain("disabled");
       const shared = (await setup({ ...other, downloadRoot: primary.downloadRoot })).tools;
       const download = { item_id: "drive-id", output_path: file };
-      expect(text(await shared.onedrive_download(host).execute("id", download)).error).toContain("disjoint");
+      expect(text(await shared.m365_files_download(host).execute("id", download)).error).toContain("disjoint");
       const broken = (await setup({ sendRoot: resolve(base, "private-missing") })).tools;
-      const failure = text(await broken.onedrive_download({ ...main, workspaceDir }).execute("id", download));
+      const failure = text(await broken.m365_files_download({ ...main, workspaceDir }).execute("id", download));
       expect(failure.error).toContain("path unavailable");
       expect(failure.error).not.toContain(base);
       const { tools } = await setup(other);
-      expect(text(await tools.outlook_send(host).execute("id", params(first))).error).toContain("reference");
-      expect(text(await tools.outlook_send({ ...main, workspaceDir }).execute("id", params(second))).error).toContain("reference");
+      expect(text(await tools.m365_mail_send(host).execute("id", params(first))).error).toContain("reference");
+      expect(text(await tools.m365_mail_send({ ...main, workspaceDir }).execute("id", params(second))).error).toContain("reference");
       for (const output_path of [resolve(primary.downloadRoot, file), "../../primary/download/sample.txt"]) {
-        expect(text(await tools.onedrive_download(host).execute("id", { ...download, output_path })).error).toBeTruthy();
+        expect(text(await tools.m365_files_download(host).execute("id", { ...download, output_path })).error).toBeTruthy();
       }
       expect(request).not.toHaveBeenCalled();
-      expect(text(await tools.outlook_send(host).execute("id", params(second))).ok).toBe(true);
-      expect(text(await tools.onedrive_download(host).execute("id", download)).ok).toBe(true);
+      expect(text(await tools.m365_mail_send(host).execute("id", params(second))).ok).toBe(true);
+      expect(text(await tools.m365_files_download(host).execute("id", download)).ok).toBe(true);
       expect(readFileSync(resolve(other.downloadRoot, file), "utf8")).toBe("hello");
       expect(readdirSync(primary.downloadRoot)).toEqual([]);
       expect(String(request.mock.calls[0][0])).toBe("https://second.example.invalid/token");
@@ -288,14 +288,14 @@ describe("mapped broker accounts", () => {
     const { tools } = await loadPlugin({
       tokenBrokerUrl: mainBroker,
       tokenBrokerSecret: "main-secret",
-      features: ["mail-read"],
+      features: ["Mail.Read"],
       defaultAgents: ["main"],
       accounts: {
         partner: {
           agents: ["partner"],
           tokenBrokerUrl: partnerBroker,
           tokenBrokerSecret: "partner-secret",
-          features: ["mail-read"],
+          features: ["Mail.Read"],
         },
       },
     });
@@ -306,8 +306,8 @@ describe("mapped broker accounts", () => {
       ['{"value":[{"subject":"Partner invoice"}]}', 200],
     );
     const params = { query: "invoice", subject: "invoice" };
-    const mainResult = text(await tools.outlook_search(main).execute("id", params));
-    const partnerResult = text(await tools.outlook_search({ agentId: "partner" }).execute("id", params));
+    const mainResult = text(await tools.m365_mail_search(main).execute("id", params));
+    const partnerResult = text(await tools.m365_mail_search({ agentId: "partner" }).execute("id", params));
     expect(mainResult.messages.map((message: { subject: string }) => message.subject)).toEqual(["Main invoice"]);
     expect(partnerResult.messages.map((message: { subject: string }) => message.subject)).toEqual(["Partner invoice"]);
 
@@ -328,30 +328,31 @@ describe("mapped broker accounts", () => {
     const { tools } = await loadPlugin({
       tokenBrokerUrl: "http://127.0.0.1:18790/token",
       tokenBrokerSecret: "legacy",
-      features: ["mail-write", "mail-send", "onedrive-read"],
+      features: ["Mail.ReadWrite", "Mail.Send", "Files.Read"],
       defaultAgents: ["main"],
       accounts: {
         second: {
           agents: ["second"],
           tokenBrokerUrl: "http://127.0.0.1:18790/token/second",
           tokenBrokerSecret: "separate",
-          features: ["mail-write"],
+          features: ["Mail.ReadWrite", "Calendars.ReadWrite"],
         },
         invalid: {
           agents: ["invalid"],
           tokenBrokerUrl: "http://127.0.0.1:18790/token/invalid",
           tokenBrokerSecret: "legacy",
-          features: ["mail-write"],
+          features: ["Mail.ReadWrite"],
         },
       },
     });
-    expect(text(await tools.outlook_inbox!.execute("1", {})).error).toMatch(/authenticated agent/);
-    expect(text(await tools.outlook_send!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.onedrive_list!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.outlook_search_store!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.outlook_inbox!({ agentId: "invalid" }).execute("1", {})).error).toMatch(/shares default/);
-    expect(text(await tools.outlook_inbox!({ agentId: "unmapped" }).execute("1", {})).error).toMatch(/no Microsoft 365 account assignment/);
-    expect(text(await tools.outlook_search_store!({ agentId: "main" }).execute("1", {})).error).toMatch(/Mail store is not configured/);
+    expect(text(await tools.m365_mail_list_inbox!.execute("1", {})).error).toMatch(/authenticated agent/);
+    expect(text(await tools.m365_mail_send!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
+    expect(text(await tools.m365_files_list!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
+    expect(text(await tools.m365_mail_search_store!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
+    expect(text(await tools.m365_calendars_create_meeting!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
+    expect(text(await tools.m365_mail_list_inbox!({ agentId: "invalid" }).execute("1", {})).error).toMatch(/shares default/);
+    expect(text(await tools.m365_mail_list_inbox!({ agentId: "unmapped" }).execute("1", {})).error).toMatch(/no Microsoft 365 account assignment/);
+    expect(text(await tools.m365_mail_search_store!({ agentId: "main" }).execute("1", {})).error).toMatch(/Mail store is not configured/);
     expect(request).not.toHaveBeenCalled();
   });
 });
@@ -362,7 +363,7 @@ describe("calendar deletion safeguards", () => {
   it("requires account opt-in before contacting Graph", async () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({});
-    const result = text(await tools.outlook_delete_event(family).execute("id", args));
+    const result = text(await tools.m365_calendars_delete_event(family).execute("id", args));
     expect(result.error).toContain("disabled for this account");
     expect(spy).not.toHaveBeenCalled();
   });
@@ -370,24 +371,24 @@ describe("calendar deletion safeguards", () => {
   it("parses the standalone CLI's explicit true opt-in", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], ["", 204]);
     const disabled = await loadPlugin({ allowCalendarDeletion: "false" });
-    const denied = text(await disabled.tools.outlook_delete_event(family).execute("id", args));
+    const denied = text(await disabled.tools.m365_calendars_delete_event(family).execute("id", args));
     expect(denied.error).toContain("disabled for this account");
     expect(spy).not.toHaveBeenCalled();
 
     const enabled = await loadPlugin({ allowCalendarDeletion: "true" });
-    const result = text(await enabled.tools.outlook_delete_event(family).execute("id", args));
+    const result = text(await enabled.tools.m365_calendars_delete_event(family).execute("id", args));
     expect(result.success).toBe(true);
   });
 
   it("requires the exact confirmation and a single event ID", async () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({ allowCalendarDeletion: true });
-    const mismatch = text(await tools.outlook_delete_event(family).execute("id", {
+    const mismatch = text(await tools.m365_calendars_delete_event(family).execute("id", {
       ...args,
       confirm_event_id: "evt2",
     }));
     expect(mismatch.error).toContain("Confirm the target");
-    const invalid = text(await tools.outlook_delete_event(family).execute("id", {
+    const invalid = text(await tools.m365_calendars_delete_event(family).execute("id", {
       event_id: "invalid event id",
       confirm_event_id: "invalid event id",
     }));
@@ -398,7 +399,7 @@ describe("calendar deletion safeguards", () => {
   it("also applies the opt-in to cancellation via update", async () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({});
-    const result = text(await tools.outlook_update_event(family).execute("id", {
+    const result = text(await tools.m365_calendars_update_event(family).execute("id", {
       ...args,
       status: "cancelled",
     }));
@@ -413,13 +414,13 @@ describe("Outlook attachment storage", () => {
   it("requires configuration and refuses a caller-chosen destination", async () => {
     const spy = mockHttpsSeq();
     const unconfigured = await loadPlugin({});
-    const missing = text(await unconfigured.tools.outlook_save_attachments(family).execute("id", {
+    const missing = text(await unconfigured.tools.m365_mail_save_attachments(family).execute("id", {
       message_id: "msg1",
     }));
     expect(missing.error).toContain("Set attachmentSaveDirectory");
 
     const configured = await loadPlugin({ attachmentSaveDirectory: directory });
-    const outside = text(await configured.tools.outlook_save_attachments(family).execute("id", {
+    const outside = text(await configured.tools.m365_mail_save_attachments(family).execute("id", {
       message_id: "msg1",
       output_dir: scratch,
     }));
@@ -440,7 +441,7 @@ describe("Outlook attachment storage", () => {
     writeFileSync(resolve(directory, "existing.png"), "existing");
     mockHttpsSeq([TOKEN, 200], [attachmentResponse(["existing.png", "fresh.png"]), 200]);
     const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
-    const result = text(await tools.outlook_save_attachments(family).execute("id", { message_id: "msg1" }));
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
 
     expect(result.count).toBe(1);
     expect(result.skipped_existing).toEqual(["existing.png"]);
@@ -465,7 +466,7 @@ describe("Outlook attachment storage", () => {
     }
     mockHttpsSeq([TOKEN, 200], [attachmentResponse(["linked.png"]), 200]);
     const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
-    const result = text(await tools.outlook_save_attachments(family).execute("id", { message_id: "msg1" }));
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
 
     expect(result.count).toBe(0);
     expect(result.skipped_existing).toEqual(["linked.png"]);
@@ -479,7 +480,7 @@ describe("opt-in mail report paths", () => {
     agentId: "main", sessionKey, messageChannel: "imessage", requesterSenderId: "reviewer@example.invalid",
     config: { accessGroups: { reviewer: { type: "message.senders", members: { imessage: ["reviewer@example.invalid"] } } } },
   };
-  const features = ["mail-write", "mail-send", "onedrive-write"];
+  const features = ["Mail.ReadWrite", "Mail.Send", "Files.ReadWrite"];
   const params = (...attachment: string[]) => ({ to: "reader@example.invalid", subject: "Report", body: "See attached", attachment });
   let home: string, workspaceDir: string, state: string, reports: string, costs: string, finance: string;
   const costPeriod = "2026-01-05";
@@ -513,7 +514,44 @@ describe("opt-in mail report paths", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it.each(["outlook_save_draft", "outlook_send"])("accepts dated publications on %s without staging or approvals", async name => {
+  it("checks isolation on all five renamed transfer tools before token or file access", async () => {
+    const spy = mockHttpsSeq();
+    const { tools } = await loadPlugin({
+      features, defaultAgents: ["main"], attachmentSaveDirectory: reports,
+      localTransfers: {
+        sendRoot: reports, draftRoot: reports, uploadRoot: reports,
+        downloadRoot: reports, approvalDirectory: reports,
+      },
+    });
+    const ref = "1".repeat(64);
+    const calls = {
+      m365_mail_save_attachments: { message_id: "message" },
+      m365_mail_save_draft: params(ref),
+      m365_mail_send: params(ref),
+      m365_files_upload: { file_ref: ref },
+      m365_files_download: { item_id: "item", output_path: "report.pdf" },
+    };
+    for (const [name, input] of Object.entries(calls)) {
+      expect(text(await tools[name](host()).execute("id", input)).error, name).toMatch(/disjoint/);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(readdirSync(reports)).toEqual(["summary.pdf"]);
+  });
+
+  it.each([
+    ["send", "m365_mail_send", "m365_mail_save_draft"],
+    ["draft", "m365_mail_save_draft", "m365_mail_send"],
+  ])("confines a %s-only publication grant to its exact renamed action", async (action, allowed, denied) => {
+    const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
+    const { tools } = await loadPlugin({
+      features, defaultAgents: ["main"], mailAttachmentAccess: { ...policy(), actions: [action] },
+    });
+    expect(text(await tools[denied](host()).execute("id", params(costs))).error).toMatch(/disabled/);
+    expect(spy).not.toHaveBeenCalled();
+    expect(text(await tools[allowed](host()).execute("id", params(costs))).ok).toBe(true);
+  });
+
+  it.each(["m365_mail_save_draft", "m365_mail_send"])("accepts dated publications on %s without staging or approvals", async name => {
     const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
     const { tools } = await loadPlugin({ features, defaultAgents: ["main", "finance"], mailAttachmentAccess: policy() });
     expect(text(await tools[name](host()).execute("id", params(costs, finance))).ok).toBe(true);
@@ -533,14 +571,14 @@ describe("opt-in mail report paths", () => {
       { messageChannel: "discord" }, { requesterSenderId: "other@example.invalid" }, { requesterSenderId: undefined },
       { config: {} }, { workspaceDir: undefined },
     ]) {
-      expect(text(await tools.outlook_send(host(changes)).execute("id", { ...params(costs), ...actor })).error).toBeTruthy();
+      expect(text(await tools.m365_mail_send(host(changes)).execute("id", { ...params(costs), ...actor })).error).toBeTruthy();
     }
     for (const invalid of [
       { ...policy(), senderGroup: undefined }, { ...policy(), sessionKey: undefined },
       { ...policy(), agent: "*" }, { ...policy(), actions: ["draft"] }, { ...policy(), senderGroup: "*" },
     ]) {
       const { tools } = await loadPlugin({ mailAttachmentAccess: invalid });
-      expect(text(await tools.outlook_send(host()).execute("id", params(costs))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_send(host()).execute("id", params(costs))).error).toBeTruthy();
     }
     expect(spy).not.toHaveBeenCalled();
   });
@@ -564,13 +602,13 @@ describe("opt-in mail report paths", () => {
     const linked = resolve(costRoot, costPeriod, costPeriod + ".md");
     symlinkSync(finance, linked);
     for (const path of [...denied, linked, costRoot + "/../api-cost/" + costPeriod + "/" + costPeriod + ".pdf"]) {
-      expect(text(await tools.outlook_save_draft(host()).execute("id", params(path))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_save_draft(host()).execute("id", params(path))).error).toBeTruthy();
     }
     linkSync(finance, resolve(home, "linked.md"));
-    expect(text(await tools.outlook_save_draft(host()).execute("id", params(finance))).error).toBeTruthy();
+    expect(text(await tools.m365_mail_save_draft(host()).execute("id", params(finance))).error).toBeTruthy();
     if (process.platform !== "win32") {
       chmodSync(costs, 0o644);
-      expect(text(await tools.outlook_send(host()).execute("id", params(costs))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_send(host()).execute("id", params(costs))).error).toBeTruthy();
     }
     expect(spy).not.toHaveBeenCalled();
   });
@@ -587,13 +625,13 @@ describe("opt-in mail report paths", () => {
     });
     const author = { agentId: "author", workspaceDir };
     for (const agentId of ["main", "other"]) {
-      expect(text(await tools.outlook_save_draft({ agentId, workspaceDir }).execute("id", params(file))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_save_draft({ agentId, workspaceDir }).execute("id", params(file))).error).toBeTruthy();
     }
-    expect(text(await tools.outlook_send(author).execute("id", params(file))).error).toBeTruthy();
-    expect(text(await tools.onedrive_upload(author).execute("id", { file_ref: file })).error).toContain("disabled");
-    expect(text(await tools.onedrive_download(author).execute("id", { item_id: "item", output_path: "new" })).error).toContain("disabled");
+    expect(text(await tools.m365_mail_send(author).execute("id", params(file))).error).toBeTruthy();
+    expect(text(await tools.m365_files_upload(author).execute("id", { file_ref: file })).error).toContain("disabled");
+    expect(text(await tools.m365_files_download(author).execute("id", { item_id: "item", output_path: "new" })).error).toContain("disabled");
     expect(spy).not.toHaveBeenCalled();
-    expect(text(await tools.outlook_save_draft(author).execute("id", params(file))).ok).toBe(true);
+    expect(text(await tools.m365_mail_save_draft(author).execute("id", params(file))).ok).toBe(true);
     expect(String(spy.mock.calls[0][0])).toBe("https://reports.example.invalid/token");
   });
 
@@ -603,7 +641,7 @@ describe("opt-in mail report paths", () => {
     const file = resolve(reports, "summary.pdf");
     for (const directory of [home, workspaceDir, state, resolve(state, "published-reports"), resolve(state, "media")]) {
       const { tools } = await loadPlugin({ mailAttachmentAccess: { ...policy(), directories: [reports, directory] } });
-      expect(text(await tools.outlook_send(host()).execute("id", params(file))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_send(host()).execute("id", params(file))).error).toBeTruthy();
     }
     for (const change of [
       { localTransfers: { downloadRoot: reports } },
@@ -614,7 +652,7 @@ describe("opt-in mail report paths", () => {
         defaultAgents: ["main"] },
     ]) {
       const { tools } = await loadPlugin({ ...change, mailAttachmentAccess: { ...policy(), directories: [costRoot, reports] } });
-      expect(text(await tools.outlook_send(host()).execute("id", params(file))).error).toBeTruthy();
+      expect(text(await tools.m365_mail_send(host()).execute("id", params(file))).error).toBeTruthy();
     }
     expect(spy).not.toHaveBeenCalled();
   });

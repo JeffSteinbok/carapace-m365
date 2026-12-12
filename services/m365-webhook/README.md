@@ -33,7 +33,7 @@ node services/m365-webhook/dist/index.js
 | `M365_CLIENT_SECRET` | — | Optional confidential-client secret |
 | `M365_TENANT` | `consumers` | OAuth tenant such as `common` or a tenant ID |
 | `M365_REFRESH_TOKEN` | — | Initial token, used when state has no token |
-| `M365_FEATURES` | `calendar-write,mail-write,mail-send,tasks-write` | Authoritative comma-separated broker scope allowlist |
+| `M365_FEATURES` | `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Authoritative comma-separated broker scope allowlist |
 | `M365_TOKEN_BROKER_SECRET` | — | Required bearer secret for `/token` |
 | `M365_TOKEN_BROKER_BIND` | `127.0.0.1` | HTTP bind address |
 | `M365_TOKEN_BROKER_PORT` | `18790` | Shared broker/webhook port |
@@ -59,11 +59,17 @@ Use long independently generated values for `M365_TOKEN_BROKER_SECRET` and
 `M365_WEBHOOK_CLIENT_STATE`. Neither is logged.
 
 Set `M365_FEATURES` to the exact same normalized feature list used by the
-plugin. Supported values are `mail-read`, `mail-write`, `mail-send`,
-`calendar-read`, `calendar-write`, `tasks-read`, `tasks-write`,
-`onedrive-read`, and `onedrive-write`. Write features imply their matching read
-feature. `mail-send` is independent. OneDrive scopes are denied unless
-explicitly enabled.
+plugin. Supported values are `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`,
+`Calendars.Read`, `Calendars.ReadWrite`, `Tasks.Read`, `Tasks.ReadWrite`,
+`Files.Read`, `Files.ReadWrite`, `MailboxSettings.Read` and `MailboxSettings.ReadWrite`.
+Write features imply their matching read
+feature. `Mail.Send` is independent. OneDrive and mailbox settings scopes are denied
+unless explicitly enabled. The latter cover more than Inbox rules. Keep
+the separate plugin agent, sender and approval controls. Broker permission
+does not enable tools or grant Microsoft consent.
+
+For 2.0, upgrade the broker, plugin, per-account `features`, `M365_FEATURES`
+and consumers together. Follow the [checkout migration agent](../../.github/agents/m365-migrate.agent.md).
 
 ## Trusted forwarders
 

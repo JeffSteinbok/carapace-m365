@@ -5,8 +5,36 @@
 Microsoft 365 tools for Outlook mail, calendars, Microsoft To Do, and OneDrive
 through Microsoft Graph.
 
-The package is named `carapace-m365`. Outlook and OneDrive tool names remain
-brand-specific within the Microsoft 365 plugin.
+The package is `carapace-m365` and the plugin ID is `m365`.
+
+## Upgrading from 1.7 to 2.0
+
+**Breaking change.** All 43 tools now use `m365_<resource>_<action>`. The 11
+feature inputs use Graph spelling. There are no aliases. Change the plugin,
+broker, policies, prompts and scheduled jobs together. Keep each account's
+existing capabilities and grants. Check each scheduled message and its
+`payload.toolsAllow` together. When upgrading from before 1.7.1, also review
+[local file transfers](#local-file-transfers). The rename never enables
+local transfers or grants permission to attach published reports.
+
+Open this checkout in VS Code, select **M365 migration** in the Agent picker
+and ask “Preview the 1.7 to 2.0 migration for the files I list. Do not apply.”
+For another assistant, point it at the
+[local agent](.github/agents/m365-migrate.agent.md) and ask it to follow the
+same instructions. The [2.0.0 agent permalink](https://github.com/JeffSteinbok/carapace-m365/blob/v2.0.0/.github/agents/m365-migrate.agent.md)
+is for use after release. Until then, use the reviewed checkout and the
+[local mapping](migration/v2.json). No published 2.0 package is required.
+
+For an offline preview from the checkout, run Node 24 against explicitly
+selected files in a private staging directory.
+
+```sh
+node migration/migrate.mjs --root "$STAGING" --config openclaw.json --env broker.env --text AGENTS.md
+```
+
+The [agent guide](.github/agents/m365-migrate.agent.md) covers supported inputs,
+wildcards, explicit approval, verification and rollback. Keep the reviewed
+commit, original artifacts and plan ID until you verify the full cutover.
 
 ## Multiple accounts: one agent per family member
 
@@ -78,7 +106,7 @@ the displayed code, and sign in to the intended account. Use a new token file
 for each login. Keep it private and outside version control. For browser
 sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
-The default grants `calendar-write,mail-write,mail-send,tasks-write`.
+The default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`.
 OneDrive and Outlook Inbox rules are separate opt-ins.
 
 ```powershell
@@ -92,7 +120,7 @@ owner-only (0600) regular files on POSIX. Repeat `--env-file` for each copy.
 Use your original client, tenant and features including mail read access.
 
 ```sh
-npm run login -- --features mail-read --expected-mailbox user@example.org \
+npm run login -- --features Mail.Read --expected-mailbox user@example.org \
   --env-file "$HOME/.config/mail.env" --env-file "$HOME/.config/service.env" \
   --webhook-state "$HOME/.config/webhook.json"
 ```
@@ -118,19 +146,19 @@ Keep the client, tenant, and token-file flags from the command above. The snippe
 
 ```powershell
 # Read-only OneDrive
-npm run login -- --features onedrive-read
+npm run login -- --features Files.Read
 
 # Full OneDrive (read and write)
-npm run login -- --features onedrive-write
+npm run login -- --features Files.ReadWrite
 
 # Existing mail capabilities only
-npm run login -- --features mail-write,mail-send
+npm run login -- --features Mail.ReadWrite,Mail.Send
 
 # Calendar only
-npm run login -- --features calendar-write
+npm run login -- --features Calendars.ReadWrite
 
 # Existing Outlook capabilities plus full OneDrive
-npm run login -- --features calendar-write,mail-write,mail-send,tasks-write,onedrive-write
+npm run login -- --features Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite,Files.ReadWrite
 
 # Exact delegated scopes are also supported
 npm run login -- --scopes "Mail.Read Files.Read"
@@ -140,7 +168,7 @@ Run `npm run login -- --list-features` for every feature name. The login command
 adds `offline_access` and `openid` because interactive authorization needs them
 to issue a refresh token; Graph access-token requests use only the scopes needed
 for each operation. It also consents to the read scopes a write feature implies
-(`mail-write` asks for `Mail.Read` as well as `Mail.ReadWrite`), because read
+(`Mail.ReadWrite` asks for `Mail.Read` as well as `Mail.ReadWrite`), because read
 tools request the narrower scope and Microsoft refuses a scope that wasn't
 consented by name (`AADSTS70000`). Use the same feature list in the plugin and broker.
 
@@ -159,7 +187,7 @@ Set at least:
 M365_CLIENT_ID=your-app-client-id
 M365_TENANT=consumers
 M365_REFRESH_TOKEN=the-token-from-login
-M365_FEATURES=calendar-write,mail-write,mail-send,tasks-write
+M365_FEATURES=Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite
 M365_TOKEN_BROKER_SECRET=a-long-random-secret
 M365_WEBHOOK_URL=https://your-public-host/m365/webhook
 M365_WEBHOOK_CLIENT_STATE=another-long-random-secret
@@ -195,7 +223,7 @@ For more than one mailbox or identity, see [Multiple broker accounts](#multiple-
       "m365": {
         "enabled": true,
         "config": {
-          "features": ["calendar-write", "mail-write", "mail-send", "tasks-write"],
+          "features": ["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"],
           "tokenBrokerUrl": "http://127.0.0.1:18790/token",
           "tokenBrokerSecret": "${M365_TOKEN_BROKER_SECRET}"
         }
@@ -219,7 +247,7 @@ For migration or a single process without the webhook broker:
       "m365": {
         "enabled": true,
         "config": {
-          "features": ["calendar-write", "mail-write", "mail-send", "tasks-write"],
+          "features": ["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"],
           "clientId": "${M365_CLIENT_ID}",
           "refreshToken": "${M365_REFRESH_TOKEN}"
         }
@@ -245,21 +273,26 @@ Choose the narrowest delegated permission that supports the desired operation.
 
 | Feature | Desired capability | Minimum Microsoft Graph delegated permission |
 |---|---|---|
-| `mail-read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
-| `mail-write` | Move or flag mail; also enables mail reads | `Mail.ReadWrite` |
-| `mail-send` | Send, reply, or forward mail | `Mail.Send` |
-| `inbox-rules-read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
-| `inbox-rules-write` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
-| `calendar-read` | Read calendars/events | `Calendars.Read` |
-| `calendar-write` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
-| `tasks-read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
-| `tasks-write` | Create, update, complete, or delete tasks; also enables reads | `Tasks.ReadWrite` |
-| `onedrive-read` | List, search, inspect, read text, or download OneDrive content | `Files.Read` |
-| `onedrive-write` | Upload, create, move, rename, or delete OneDrive content; also enables reads | `Files.ReadWrite` |
+| `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
+| `Mail.ReadWrite` | Move or flag mail; also enables mail reads | `Mail.ReadWrite` |
+| `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
+| `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
+| `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `Calendars.Read` | Read calendars/events | `Calendars.Read` |
+| `Calendars.ReadWrite` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
+| `Tasks.Read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
+| `Tasks.ReadWrite` | Create, update, complete, or delete tasks; also enables reads | `Tasks.ReadWrite` |
+| `Files.Read` | List, search, inspect, read text, or download OneDrive content | `Files.Read` |
+| `Files.ReadWrite` | Upload, create, move, rename, or delete OneDrive content; also enables reads | `Files.ReadWrite` |
 | Login-only | Receive a reusable refresh token during login | `offline_access` |
 
-Write features enable read tools automatically. Login requests both scope names
-when a read tool needs a separate read grant.
+A ReadWrite feature enables the corresponding read tools. Login requests
+both scope names. `Mail.Send` stays independent. Feature spelling is
+case-insensitive. The local mail store search requires the `Mail.Read`
+feature and a configured store but uses no Graph token. That search and
+meeting creation remain default-account only. Mailbox settings grants
+extend beyond Inbox rules. Local sender and approval checks, calendar
+ACLs and file restrictions remain separate from OAuth consent.
 
 Permissions are enforced in three independent layers:
 
@@ -298,7 +331,7 @@ confidential clients, see
 | `tenant` | `M365_TENANT`, then `consumers` | OAuth tenant such as `consumers`, `common`, or a tenant ID |
 | `tokenBrokerUrl` | `M365_TOKEN_BROKER_URL` | Broker `/token` URL |
 | `tokenBrokerSecret` | `M365_TOKEN_BROKER_SECRET` | Broker bearer secret |
-| `features` | `M365_FEATURES`, then `calendar-write,mail-write,mail-send,tasks-write` | Enabled tool capabilities; use the same list in the broker |
+| `features` | `M365_FEATURES`, then `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Enabled tool capabilities; use the same list in the broker |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
 | `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
@@ -391,7 +424,7 @@ Use forward slashes for relative names. A failed attempt may consume references
 even if delivery fails. Check delivery before retrying with fresh approval.
 Remove unused expired records from the private approval directory.
 
-- For `outlook_send` and `outlook_save_draft`, pass references as
+- For `m365_mail_send` and `m365_mail_save_draft`, pass references as
   `attachment: ["<reference>"]`. Use action `send` or `draft` and its matching
   root. Supply the exact ordered, trimmed To and CC arrays, including empty
   arrays. Approval covers the file transfer to those recipients. Review
@@ -403,12 +436,12 @@ Remove unused expired records from the private approval directory.
   response leaves the references available until expiry. An interrupted
   response releases the slot without resending. Check Sent Items or Drafts
   before requesting fresh approval because Graph may have accepted the request.
-- For `onedrive_upload`, replace `local_path` with `file_ref`. Use action
+- For `m365_files_upload`, replace `local_path` with `file_ref`. Use action
   `upload`, the upload root and a destination such as
   `{"parent_id":"","parent_path":"Reports","name":"report.pdf","overwrite":false}`.
   Include both parent fields and leave unused values empty. Pass matching
   tool parameters. The limit is 4 MiB.
-- For `onedrive_download`, supply a relative `output_path` such as
+- For `m365_files_download`, supply a relative `output_path` such as
   `reports/report.pdf` under the download root. Omit `overwrite`. The parent
   directory must exist and the filesystem must support hard links. The
   result reports the relative name. Treat downloaded contents as untrusted.
@@ -438,7 +471,7 @@ PDFs and Markdown snapshots can use this account configuration fragment
 
 Replace the example paths, agent, trusted sender group and exact session
 key with your host's values. Use `["draft"]` to permit drafts alone. Existing
-account routing, `mail-write` for drafts and `mail-send` for sends still apply.
+account routing, `Mail.ReadWrite` for drafts and `Mail.Send` for sends still apply.
 Pass the original absolute path in either tool, for example
 
 ```json
@@ -507,11 +540,11 @@ How each tool is checked:
 
 | Tool | Check |
 |---|---|
-| `outlook_calendar_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. It errors only when none are readable |
-| `outlook_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
-| `outlook_create_event` | write on `calendar` (default `personal`) |
-| `outlook_meeting` | write on `personal` |
-| `outlook_update_event`, `outlook_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
+| `m365_calendars_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. It errors only when none are readable |
+| `m365_calendars_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
+| `m365_calendars_create_event` | write on `calendar` (default `personal`) |
+| `m365_calendars_create_meeting` | write on `personal` |
+| `m365_calendars_update_event`, `m365_calendars_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
 
 A denial is returned as a tool error, for example
 `Access denied: agent "family" / sender +14255550100 may not read calendar "personal"`.
@@ -523,18 +556,20 @@ block and is not restricted.
 
 ### Outlook mail, calendar, and task tools
 
-All existing names remain unchanged:
+The generated CLI uses these names with hyphens in place of underscores.
 
-- Mail: `outlook_inbox`, `outlook_search`, `outlook_read`,
-  `outlook_save_attachments`, `outlook_send`, `outlook_reply`,
-  `outlook_forward`, `outlook_move`, `outlook_flag`
-- Calendar: `outlook_calendar_fetch`, `outlook_create_event`,
-  `outlook_update_event`, `outlook_delete_event`, `outlook_meeting`,
-  `outlook_query_events`
-- Tasks: `outlook_task_lists`, `outlook_tasks`, `outlook_create_task`,
-  `outlook_update_task`, `outlook_complete_task`, `outlook_delete_task`
+- Mail: `m365_mail_list_inbox`, `m365_mail_search`, `m365_mail_read`,
+  `m365_mail_save_attachments`, `m365_mail_send`, `m365_mail_reply`,
+  `m365_mail_forward`, `m365_mail_move`, `m365_mail_flag`,
+  `m365_mail_save_draft`, `m365_mail_mark`, `m365_mail_label`,
+  `m365_mail_delete`, `m365_mail_manage_folders`, `m365_mail_search_store`
+- Calendar: `m365_calendars_fetch`, `m365_calendars_create_event`,
+  `m365_calendars_update_event`, `m365_calendars_delete_event`, `m365_calendars_create_meeting`,
+  `m365_calendars_query_events`
+- Tasks: `m365_tasks_list_task_lists`, `m365_tasks_list`, `m365_tasks_create`,
+  `m365_tasks_update`, `m365_tasks_complete`, `m365_tasks_delete`
 
-For personal or family conflict checks, call `outlook_query_events` with the calendar and
+For personal or family conflict checks, call `m365_calendars_query_events` with the calendar and
 inclusive `after` and `before` dates. The date range uses Pacific midnight boundaries
 and includes recurring occurrences. Calendar reads follow up to 50 Microsoft Graph
 calendar view pages and report an error if more pages are needed. Each Graph
@@ -542,7 +577,7 @@ calendar view pages and report an error if more pages are needed. Each Graph
 The host and API version are case-insensitive. Other path segments, including
 the calendar ID, are compared case-sensitively after URL decoding. Graph's
 OData string-key form and the corresponding slash-separated path are equivalent.
-`outlook_calendar_fetch` reads a rolling window from today and accepts `days_ahead`
+`m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
 
 ### Outlook Inbox rules
@@ -552,7 +587,7 @@ run on incoming mail. They are separate from local webhook processing rules.
 Mailbox settings permissions cover more than rules. Treat broker access as
 privileged. Ordinary mail features grant no rule tools.
 
-1. Start with `inbox-rules-read` for inspection. Only add `inbox-rules-write`
+1. Start with `MailboxSettings.Read` for inspection. Only add `MailboxSettings.ReadWrite`
    if this account needs editing. The write feature includes reads.
 2. Add the delegated permissions above to the app registration. Use matching
    versions of the login scripts, plugin and rebuilt standalone broker. The
@@ -565,7 +600,7 @@ privileged. Ordinary mail features grant no rule tools.
 
 ```json
 {
-  "features": ["mail-read", "inbox-rules-read"],
+  "features": ["Mail.Read", "MailboxSettings.Read"],
   "inboxRuleAccess": { "agent": "main", "senderGroup": "owner" }
 }
 ```
@@ -580,12 +615,12 @@ account again before token lookup.
 
 | Tool | Input and effect |
 |---|---|
-| `outlook_inbox_rules_list` | No arguments. Lists up to 50 pages in server sequence order. Invalid continuations or incomplete traversal fail the call. |
-| `outlook_inbox_rules_get` | `rule_id` from the list. Treat names, conditions and actions as untrusted data. |
-| `outlook_inbox_rules_create` | Required `displayName`, positive integer `sequence`, and nonempty `actions`. Optional `conditions` and `exceptions`. Always creates disabled. |
-| `outlook_inbox_rules_update` | `rule_id` plus changed fields only. Supply complete replacement objects for nested fields. Change `sequence` to reorder, then list again to see any server renumbering. |
-| `outlook_inbox_rules_enable` / `outlook_inbox_rules_disable` | `rule_id`. Changes only `isEnabled`. |
-| `outlook_inbox_rules_delete` | `rule_id` and signed approval. Removes the rule. |
+| `m365_mailbox_rules_list` | No arguments. Lists up to 50 pages in server sequence order. Invalid continuations or incomplete traversal fail the call. |
+| `m365_mailbox_rules_get` | `rule_id` from the list. Treat names, conditions and actions as untrusted data. |
+| `m365_mailbox_rules_create` | Required `displayName`, positive integer `sequence`, and nonempty `actions`. Optional `conditions` and `exceptions`. Always creates disabled. |
+| `m365_mailbox_rules_update` | `rule_id` plus changed fields only. Supply complete replacement objects for nested fields. Change `sequence` to reorder, then list again to see any server renumbering. |
+| `m365_mailbox_rules_enable` / `m365_mailbox_rules_disable` | `rule_id`. Changes only `isEnabled`. |
+| `m365_mailbox_rules_delete` | `rule_id` and signed approval. Removes the rule. |
 
 For example, create a disabled rule that categorizes receipts.
 
@@ -645,23 +680,23 @@ NODE
 
 ### OneDrive tools
 
-These tools are hidden by default. Enable `onedrive-read` for the read tools or
-`onedrive-write` for both read and write tools, in both plugin and broker config.
+These tools are hidden by default. Enable `Files.Read` for the read tools or
+`Files.ReadWrite` for both read and write tools, in both plugin and broker config.
 
 OneDrive accepts item IDs or drive-root-relative paths. Parameters that offer
 both forms reject ambiguous requests containing both.
 
 | Tool | Main parameters | Description |
 |---|---|---|
-| `onedrive_list` | `item_id` or `path`, `limit`, `cursor` | List root or folder children |
-| `onedrive_search` | `query`, `limit`, `cursor` | Search files and folders |
-| `onedrive_metadata` | `item_id` or `path` | Get item/root metadata |
-| `onedrive_read` | `item_id` or `path`, `offset`, `max_chars` | Read a bounded window of UTF-8 text (file limit 1 MiB) |
-| `onedrive_download` | `item_id` or `path`, `output_path` | Save a new file relative to the account’s private download directory |
-| `onedrive_upload` | `file_ref`, `name`, `parent_id` or `parent_path`, `overwrite` | Simple upload up to 4 MiB |
-| `onedrive_create_folder` | `name`, `parent_id` or `parent_path` | Create a folder with conflict behavior `fail` |
-| `onedrive_move` | source `item_id` or `path`, `new_name`, destination `parent_id` or `parent_path` | Move and/or rename |
-| `onedrive_delete` | `item_id` or `path` | Delete an item |
+| `m365_files_list` | `item_id` or `path`, `limit`, `cursor` | List root or folder children |
+| `m365_files_search` | `query`, `limit`, `cursor` | Search files and folders |
+| `m365_files_metadata` | `item_id` or `path` | Get item/root metadata |
+| `m365_files_read` | `item_id` or `path`, `offset`, `max_chars` | Read a bounded window of UTF-8 text (file limit 1 MiB) |
+| `m365_files_download` | `item_id` or `path`, `output_path` | Save a new file relative to the account’s private download directory |
+| `m365_files_upload` | `file_ref`, `name`, `parent_id` or `parent_path`, `overwrite` | Simple upload up to 4 MiB |
+| `m365_files_create_folder` | `name`, `parent_id` or `parent_path` | Create a folder with conflict behavior `fail` |
+| `m365_files_move` | source `item_id` or `path`, `new_name`, destination `parent_id` or `parent_path` | Move and/or rename |
+| `m365_files_delete` | `item_id` or `path` | Delete an item |
 
 Remote paths reject empty, `.` and `..` segments. Local downloads never
 replace files. Unless the host approved replacement, uploads check for an
@@ -679,7 +714,7 @@ example, the plugin config portion of your OpenClaw configuration can be:
 ```json
 {
   "tenant": "consumers",
-  "features": ["onedrive-read"],
+  "features": ["Files.Read"],
   "oneDriveDeniedPaths": ["Private", "Documents/Financial", "Notes/passwords.txt"]
 }
 ```
@@ -699,8 +734,8 @@ an error. Missing ancestry, cycles, and ancestry deeper than 128 items are
 refused. Item IDs and misleading search parent paths do not bypass the checks.
 Reads/downloads use the verified item ID and recheck ancestry before releasing
 bytes. All OneDrive write handlers refuse operations while exclusions are
-configured, including when `onedrive-write` is enabled, to prevent move/rename
-routes around the policy. Use `onedrive-read` to keep write tools hidden.
+configured, including when `Files.ReadWrite` is enabled, to prevent move/rename
+routes around the policy. Use `Files.Read` to keep write tools hidden.
 
 These are **application-level exclusions**, not narrower Microsoft Graph OAuth
 permissions. The OAuth token still has the consented `Files.Read` or
@@ -713,12 +748,12 @@ No OAuth grants or deployed configuration are changed by configuring this option
 
 ### Reading and enumerating
 
-`onedrive_read` accepts `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`,
+`m365_files_read` accepts `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`,
 `.jsonl`, `.xml`, `.yaml`, `.yml`, `.log`, `.html`, `.css`, `.js`, `.ts`, `.py`,
 `.sh`, `.sql`, `.ini`, and `.toml`. It returns raw text, never renders HTML or
 executes code, and rejects invalid UTF-8 and binary control characters. Office,
 PDF, archives, images, UTF-16 files, and other binary formats are not extracted;
-use `onedrive_download` instead (100 MiB maximum). Size is checked before transfer
+use `m365_files_download` instead (100 MiB maximum). Size is checked before transfer
 and actual response bytes are bounded, even if metadata understates the size.
 No document-parser dependencies are added.
 
@@ -831,7 +866,7 @@ additional read-only mailbox called `shared` in the broker account file:
       "agents": ["shared-assistant"],
       "tokenBrokerUrl": "http://127.0.0.1:18790/token/shared",
       "tokenBrokerSecret": "${M365_SHARED_BROKER_SECRET}",
-      "features": ["mail-read"]
+      "features": ["Mail.Read"]
     }
   }
 }

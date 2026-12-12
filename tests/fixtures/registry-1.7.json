@@ -1,0 +1,112 @@
+{
+  "default": [
+    "outlook_calendar_fetch",
+    "outlook_complete_task",
+    "outlook_create_event",
+    "outlook_create_task",
+    "outlook_delete",
+    "outlook_delete_event",
+    "outlook_delete_task",
+    "outlook_flag",
+    "outlook_folders",
+    "outlook_forward",
+    "outlook_inbox",
+    "outlook_label",
+    "outlook_mark",
+    "outlook_meeting",
+    "outlook_move",
+    "outlook_query_events",
+    "outlook_read",
+    "outlook_reply",
+    "outlook_save_attachments",
+    "outlook_save_draft",
+    "outlook_search",
+    "outlook_search_store",
+    "outlook_send",
+    "outlook_task_lists",
+    "outlook_tasks",
+    "outlook_update_event",
+    "outlook_update_task"
+  ],
+  "mail-read": [
+    "outlook_inbox",
+    "outlook_read",
+    "outlook_save_attachments",
+    "outlook_search",
+    "outlook_search_store"
+  ],
+  "mail-write": [
+    "outlook_delete",
+    "outlook_flag",
+    "outlook_folders",
+    "outlook_inbox",
+    "outlook_label",
+    "outlook_mark",
+    "outlook_move",
+    "outlook_read",
+    "outlook_save_attachments",
+    "outlook_save_draft",
+    "outlook_search",
+    "outlook_search_store"
+  ],
+  "mail-send": [
+    "outlook_forward",
+    "outlook_reply",
+    "outlook_send"
+  ],
+  "inbox-rules-read": [
+    "outlook_inbox_rules_get",
+    "outlook_inbox_rules_list"
+  ],
+  "inbox-rules-write": [
+    "outlook_inbox_rules_create",
+    "outlook_inbox_rules_delete",
+    "outlook_inbox_rules_disable",
+    "outlook_inbox_rules_enable",
+    "outlook_inbox_rules_get",
+    "outlook_inbox_rules_list",
+    "outlook_inbox_rules_update"
+  ],
+  "calendar-read": [
+    "outlook_calendar_fetch",
+    "outlook_query_events"
+  ],
+  "calendar-write": [
+    "outlook_calendar_fetch",
+    "outlook_create_event",
+    "outlook_delete_event",
+    "outlook_meeting",
+    "outlook_query_events",
+    "outlook_update_event"
+  ],
+  "tasks-read": [
+    "outlook_task_lists",
+    "outlook_tasks"
+  ],
+  "tasks-write": [
+    "outlook_complete_task",
+    "outlook_create_task",
+    "outlook_delete_task",
+    "outlook_task_lists",
+    "outlook_tasks",
+    "outlook_update_task"
+  ],
+  "onedrive-read": [
+    "onedrive_download",
+    "onedrive_list",
+    "onedrive_metadata",
+    "onedrive_read",
+    "onedrive_search"
+  ],
+  "onedrive-write": [
+    "onedrive_create_folder",
+    "onedrive_delete",
+    "onedrive_download",
+    "onedrive_list",
+    "onedrive_metadata",
+    "onedrive_move",
+    "onedrive_read",
+    "onedrive_search",
+    "onedrive_upload"
+  ]
+}

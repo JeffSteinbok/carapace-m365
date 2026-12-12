@@ -9,6 +9,9 @@ on:
         description: Release tag already published to npm. Select the same tag as the workflow ref.
         required: true
         type: string
+      release-sha:
+        description: Expected release commit from the npm job (optional for manual recovery).
+        type: string
 
 permissions:
   contents: read
@@ -23,6 +26,8 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
+    outputs:
+      published-sha: ${{ steps.publish.outputs.commit }}
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
@@ -65,23 +70,60 @@ jobs:
       - run: npm run build
 
       - name: Publish to npm
+        id: publish
         env:
           CHANNEL: ${{ steps.package.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)"
           test "$commit" = "$GITHUB_SHA"
           npm publish --access public --provenance --tag "$CHANNEL"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  # Only this job can dispatch. No checkout, package code or OIDC here.
+  dispatch-clawhub:
+    needs: npm
+    if: >-
+      github.repository == 'JeffSteinbok/carapace-m365' &&
+      github.event_name == 'release' && github.event.action == 'published' &&
+      !github.event.release.prerelease && !contains(github.event.release.tag_name, '-') &&
+      needs.npm.result == 'success'
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch ClawHub for the published tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PUBLISHED_SHA: ${{ needs.npm.outputs.published-sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ||
+                ! "$PUBLISHED_SHA" =~ ^[0-9a-f]{40}$ || "$PUBLISHED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Expected the stable release tag and commit published by the npm job."
+            exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/dispatches" \
+            -H 'X-GitHub-Api-Version: 2026-03-10' -f ref="$RELEASE_TAG" \
+            -f "inputs[release-tag]=$RELEASE_TAG" -f "inputs[release-sha]=$PUBLISHED_SHA" \
+            --jq '"[Check ClawHub publication](" + .html_url + ")"' >> "$GITHUB_STEP_SUMMARY"
 
   # ClawHub accepts trusted-publisher OIDC claims from workflow_dispatch.
   clawhub:
     if: github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: clawhub-${{ github.ref }}
+      cancel-in-progress: false
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.release-tag }}
+      EXPECTED_SHA: ${{ inputs.release-sha }}
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -93,7 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
           fail() {
             echo "::error::$1"
             exit 1
@@ -117,22 +159,37 @@ jobs:
           commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)" ||
             fail "Could not resolve GitHub tag $ref."
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "GitHub tag $ref did not resolve to a commit SHA."
+          [[ "$commit" == "$GITHUB_SHA" && "${EXPECTED_SHA:-$commit}" == "$commit" ]] ||
+            fail "The tag, dispatch and npm release commits must agree."
           main_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .merge_base_commit.sha) ||
             fail "Could not verify that the release commit is reachable from main."
           [[ "$main_base" == "$commit" ]] || fail "The release commit must be reachable from main."
 
-
-          # Avoid a cached 404 from a request made before the npm release propagated.
+          unset GH_TOKEN
+          # Use a fresh URL on each read while npm and its CDN propagate the release.
+          fetch_npm() {
+            local try
+            for try in {1..7}; do
+              if curl -fsSL --max-time 30 "https://registry.npmjs.org/$1?$request&read=$try" -o "$2"; then
+                return 0
+              fi
+              if (( try < 7 )); then sleep 10; fi
+            done
+            return 1
+          }
           request="run=$GITHUB_RUN_ID&attempt=$GITHUB_RUN_ATTEMPT"
           archive="$RUNNER_TEMP/carapace-m365-$version.tgz"
-          curl -fsSL "https://registry.npmjs.org/carapace-m365/-/carapace-m365-$version.tgz?$request" -o "$archive" ||
+          fetch_npm "carapace-m365/-/carapace-m365-$version.tgz" "$archive" ||
             fail "Could not download npm tarball for carapace-m365@$version."
           digest="$(sha512sum "$archive" | cut -d ' ' -f 1)" ||
             fail "Could not compute the npm tarball SHA-512 digest."
           repository="https://github.com/$GITHUB_REPOSITORY"
           bundle="$RUNNER_TEMP/carapace-m365-provenance.json"
-          curl -fsSL "https://registry.npmjs.org/-/npm/v1/attestations/carapace-m365@$version?$request" |
-            jq -e '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle' > "$bundle" ||
+          attestations="$RUNNER_TEMP/attestations.json"
+          fetch_npm "-/npm/v1/attestations/carapace-m365@$version" "$attestations" ||
+            fail "Could not fetch npm attestations for carapace-m365@$version."
+          jq -e '[.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle] |
+            select(length == 1) | .[0]' "$attestations" > "$bundle" ||
             fail "Could not fetch or extract npm SLSA provenance for carapace-m365@$version."
           npm exec --yes --package=@sigstore/cli@0.11.0 -- sigstore verify "$bundle" \
             --certificate-identity-uri "$repository/.github/workflows/publish.yml@$ref" \
@@ -147,11 +204,41 @@ jobs:
             ' "$bundle" >/dev/null ||
             fail "npm provenance does not match the tarball digest, release tag, and commit."
 
+          artifact="https://clawhub.ai/api/v1/packages/carapace-m365/versions/$version/artifact"
+          metadata="$RUNNER_TEMP/clawhub.json"
+          public="$RUNNER_TEMP/clawhub.tgz"
+          sha256="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          check_public() {
+            local status
+            status="$(curl -sS --max-time 20 --retry 2 -o "$metadata" -w '%{http_code}' "$artifact?$request&check=$1")" ||
+              fail "ClawHub lookup failed. Check the public version before retrying."
+            if [[ "$status" == 404 && "$(cat "$metadata")" == "Version not found" ]]; then
+              return 1
+            fi
+            [[ "$status" == 200 ]] || fail "Unexpected ClawHub artifact response (HTTP $status)."
+            jq -e --arg version "$version" --arg sha "$sha256" '
+              .package.name == "carapace-m365" and .version == $version and
+              .artifact.kind == "npm-pack" and .artifact.sha256 == $sha
+            ' "$metadata" >/dev/null || fail "ClawHub version or artifact digest mismatch. Do not republish."
+            curl -fsSL --max-time 30 --retry 3 --retry-all-errors "$artifact/download?$request" -o "$public" ||
+              fail "ClawHub lists $version but its public tarball could not be downloaded."
+            cmp -s "$archive" "$public" || fail "Public ClawHub tarball differs from npm. Do not republish."
+            echo "Verified public carapace-m365@$version against npm (SHA-256 $sha256)."
+          }
+
+          if check_public 0; then exit 0; fi
           npm install --global --ignore-scripts clawhub@0.27.0 ||
             fail "Could not install the pinned ClawHub CLI."
+          # Submit once. CLI --wait can mint a second publish token after a status 401.
+          # Only unauthenticated reads are safe while security checks run.
           clawhub package publish "$archive" \
             --source-repo "$GITHUB_REPOSITORY" \
             --source-commit "$commit" \
             --source-ref "$ref" \
-            --tags "$channel" \
-            --wait || fail "ClawHub rejected the publish request or did not finish processing it."
+            --tags "$channel" --json ||
+            echo "::warning::ClawHub submission failed or was interrupted. Checking public availability without resubmitting."
+          for check in {1..60}; do
+            sleep 30
+            if check_public "$check"; then exit 0; fi
+          done
+          fail "ClawHub $version is not public. Inspect the publish attempt before dispatching publish.yml again on $RELEASE_TAG."

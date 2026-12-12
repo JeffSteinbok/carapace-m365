@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync,
-  realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+  readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
 
@@ -43,6 +43,44 @@ function replace({ path, before, after }) {
 
 const digest = text => createHash("sha256").update(text).digest("hex");
 
+// Publish a nonempty directory atomically. A unique marker lets competing
+// recoveries remove only the dead owner's lock, never a replacement lock.
+function acquire(path) {
+  const lock = path + ".rotation-lock";
+  const marker = process.pid + "-" + randomUUID();
+  const staged = lock + "." + marker;
+  mkdirSync(staged, { mode: 0o700 });
+  privateFile(resolve(staged, marker), "");
+  try {
+    try {
+      renameSync(staged, lock);
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+      requireValid(realpathSync(lock) === lock);
+      const names = readdirSync(lock);
+      requireValid(names.length === 1 && /^[1-9]\d*-[a-f0-9-]+$/.test(names[0]));
+      try {
+        process.kill(Number(names[0].split("-")[0]), 0);
+        throw new Error("Rotation in progress");
+      } catch (probe) {
+        if (probe.code !== "ESRCH") throw probe;
+      }
+      unlinkSync(resolve(lock, names[0]));
+      // POSIX rename replaces an empty directory, never a new owner's marker.
+      renameSync(staged, lock);
+    }
+  } catch (error) {
+    unlinkSync(resolve(staged, marker));
+    rmdirSync(staged);
+    throw error;
+  }
+  return () => {
+    unlinkSync(resolve(lock, marker));
+    try { rmdirSync(lock); }
+    catch (error) { if (error.code !== "ENOTEMPTY") throw error; }
+  };
+}
+
 // Serialize cooperating logins. Stop external writers before rotation.
 // A filesystem rename is atomic for one path only.
 function commit(changes, backup) {
@@ -50,20 +88,19 @@ function commit(changes, backup) {
   const done = [];
   try {
     for (const { path } of changes) {
-      const lock = path + ".rotation-lock";
-      mkdirSync(lock, { mode: 0o700 });
-      locks.push(lock);
+      locks.push(acquire(path));
     }
     for (const { path, before } of changes) requireValid(read(path) === before);
     if (backup) {
       mkdirSync(backup, { mode: 0o700 });
       const manifest = changes.map(({ path, before, after }, i) => {
         privateFile(resolve(backup, String(i)), before);
-        return { path, installed: digest(after) };
+        return { path, original: digest(before), installed: digest(after) };
       });
       privateFile(resolve(backup, "manifest.json"), JSON.stringify(manifest));
     }
     for (const change of changes) {
+      if (change.before === change.after) continue;
       replace(change);
       done.push(change);
     }
@@ -75,18 +112,17 @@ function commit(changes, backup) {
     }
     throw error;
   } finally {
-    for (const lock of locks) rmdirSync(lock);
+    for (const release of locks) release();
   }
 }
 
 export function rollback(backup) {
   const manifest = JSON.parse(read(resolve(backup, "manifest.json")));
-  const changes = manifest.flatMap(({ path, installed }, i) => {
+  const changes = manifest.map(({ path, original, installed }, i) => {
     const before = read(path);
     const after = read(resolve(backup, String(i)));
-    if (before === after) return [];
-    requireValid(digest(before) === installed);
-    return [{ path, before, after }];
+    requireValid(digest(after) === original && (before === after || digest(before) === installed));
+    return { path, before, after };
   });
   commit(changes);
 }
@@ -137,6 +173,9 @@ export function prepareRotation(envFiles, stateFile, mailbox) {
     requireValid(messages.some(m => m.toRecipients?.some(r =>
       r.emailAddress?.address?.toLowerCase() === expected)));
     const changes = envs.map(f => ({ ...f, after: envToken(f.before, token) }));
+    // The old subscription may have disappeared when consent was revoked.
+    // Expire its cache so startup removes any survivor (404 is safe) and recreates it.
+    if (state.subscriptionId) state.expirationDateTime = new Date(0).toISOString();
     changes.push({ ...files.at(-1), after: JSON.stringify({ ...state, refreshToken: token }, null, 2) + "\n" });
     const backup = files.at(-1).path + ".backup-" + randomUUID();
     console.log("Private backup location:", backup);

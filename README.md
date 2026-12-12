@@ -111,7 +111,7 @@ stopped until completion since multiple files cannot be renamed as one unit.
 Login reports a private backup directory next to the state file. Before restart,
 use `npm run login -- --rollback /absolute/backup-directory` to undo a complete
 or interrupted update. Rollback refuses later edits. Protect and remove backups
-when no longer needed. Restart the broker and check subscription renewal.
+when no longer needed. Restart the broker. Login expires the cached subscription so startup replaces it even after consent removal. Check renewal.
 Revoked consent cannot be restored from a file backup.
 
 ### Feature selection

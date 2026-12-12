@@ -86,3 +86,26 @@ it("rejects duplicated keys, unsafe files and missing grants", async () => {
   fs.chmodSync(state, 0o644);
   expect(prepare).toThrow();
 });
+
+it("recovers an interrupted commit but never steals a live lock", async () => {
+  fs.writeFileSync(state, '{"refreshToken":"broker","subscriptionId":"prior","expirationDateTime":"2099-01-01"}');
+  await prepare()(tokens, []);
+  expect(Date.parse(JSON.parse(read(state)).expirationDateTime)).toBe(0);
+  const folder = backup();
+  const paths = [env, gateway, state];
+  for (const [i, path] of paths.entries()) {
+    if (i) fs.writeFileSync(path, read(join(folder, String(i))));
+    fs.mkdirSync(path + ".rotation-lock");
+    fs.writeFileSync(join(path + ".rotation-lock", process.pid + "-abc"), "");
+  }
+  expect(() => rollback(folder)).toThrow();
+  expect(read(env)).toContain(tokens.refresh_token);
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+  });
+  rollback(folder);
+  kill.mockRestore();
+  expect(read(env)).toBe(original);
+  for (const path of paths) expect(fs.existsSync(path + ".rotation-lock")).toBe(false);
+  await prepare()(tokens, []);
+});

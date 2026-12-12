@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0 (unreleased)
+
+- Add opt-in Outlook Inbox rule tools with separate delegated read and write grants, agent and sender checks, disabled creation and signed owner approval for higher-risk changes.
+- Check the complete delegated grant before saving a new token for rule access.
+
 ## 1.6.0
 
 - Rotate credentials in private env and webhook state files with inbox checks, backups and rollback. Login now requires an output destination.

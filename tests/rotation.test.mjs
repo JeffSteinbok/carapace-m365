@@ -109,3 +109,16 @@ it("recovers an interrupted commit but never steals a live lock", async () => {
   for (const path of paths) expect(fs.existsSync(path + ".rotation-lock")).toBe(false);
   await prepare()(tokens, []);
 });
+
+it("preserves previous grants and checks both rules scopes before verified rotation", async () => {
+  const scopes = ["Mail.Read", "Mail.Send", "MailboxSettings.Read", "MailboxSettings.ReadWrite"];
+  for (const missing of scopes) {
+    await expect(prepare()({ ...tokens, scope: scopes.filter(s => s !== missing).join(" ") }, scopes))
+      .rejects.toThrow();
+    expect(read(env)).toBe(original);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  await prepare()({ ...tokens, scope: scopes.join(" ") }, scopes);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(read(state)).refreshToken).toBe(tokens.refresh_token);
+});

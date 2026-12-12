@@ -1,0 +1,47 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
+const originalArgv = process.argv;
+const originalExit = process.exitCode;
+let dir;
+afterEach(() => {
+  process.argv = originalArgv;
+  process.exitCode = originalExit;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const all = ["Mail.ReadWrite", "Mail.Read", "MailboxSettings.ReadWrite", "MailboxSettings.Read"];
+it.each([
+  ["--features", "mail-write,inbox-rules-write", all],
+  ["--scopes", "MailboxSettings.ReadWrite Mail.ReadWrite", all],
+  ["--features", "mail-write,inbox-rules-write", all.slice(0, -1)],
+  ["--features", "mail-write,inbox-rules-write", all.slice(1)],
+])("checks the entire mocked device grant for %s %s (%j)", async (flag, selection, grants) => {
+  vi.resetModules();
+  dir = mkdtempSync(join(tmpdir(), "rule-login-"));
+  const output = join(dir, "mock-token");
+  process.argv = ["node", "login.mjs", "--device-code", "--client-id", "mock", "--tenant", "consumers",
+    "--token-file", output, flag, selection];
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const http = vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      device_code: "sample", user_code: "sample", verification_uri: "https://example.org", expires_in: 60,
+    }))
+    .mockResolvedValueOnce(Response.json({ refresh_token: "test-only", scope: grants.join(" ") }));
+  vi.stubGlobal("fetch", http);
+  await import("../scripts/login.mjs");
+  expect(http).toHaveBeenCalledTimes(2);
+  expect(http.mock.calls[0][1].body.get("scope").split(" ").sort())
+    .toEqual([...all, "offline_access", "openid"].sort());
+  if (grants.length === all.length) expect(readFileSync(output, "utf8")).toBe("test-only\n");
+  else {
+    expect(process.exitCode).toBe(1);
+    expect(existsSync(output)).toBe(false);
+  }
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calendarContinuationPath } from "../src/graph-url.js";
+import { calendarContinuationPath, ruleContinuationPath } from "../src/graph-url.js";
 
 describe("calendar continuation paths", () => {
   const initial = "/me/calendars/Ab%2Fc%3D/calendarView";
@@ -20,5 +20,18 @@ describe("calendar continuation paths", () => {
     "/v1.0/me/calendars('Ab%ZZc=')/calendarView",
   ])("rejects a different or malformed resource %s", path => {
     expect(() => calendarContinuationPath(`https://graph.microsoft.com${path}`, initial, error)).toThrow(error);
+  });
+});
+
+describe("Inbox rule continuation paths", () => {
+  const collection = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messageRules";
+  it.each([
+    collection.replace("https:", "http:"), collection.replace("graph.", "evil."),
+    collection.replace("graph.", "user@graph."), collection.replace("v1.0", "beta"),
+    collection.replace("/me/", "/users/other/"), collection.replace("inbox", "sentitems"),
+    collection + "/item", collection + "/../messageRules", collection + "#", collection + "%2f",
+    collection.replace("inbox", "inbox\\..\\other"),
+  ])("rejects %s", path => {
+    expect(() => ruleContinuationPath(path + "?$skip=1")).toThrow(/continuation/);
   });
 });

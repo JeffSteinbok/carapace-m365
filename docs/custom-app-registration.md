@@ -44,6 +44,8 @@ permissions**, select only the capabilities you intend to use:
 | `mail-read` | Read mail and receive inbox webhooks | `Mail.Read` |
 | `mail-write` | Move/flag/manage mail; also enables reads | `Mail.ReadWrite` |
 | `mail-send` | Send/reply/forward | `Mail.Send` |
+| `inbox-rules-read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
+| `inbox-rules-write` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
 | `calendar-read` | Read calendars | `Calendars.Read` |
 | `calendar-write` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
 | `tasks-read` | Read To Do tasks | `Tasks.Read` |
@@ -149,16 +151,26 @@ shared token module omits `client_secret` entirely for public clients.
 
 When expanding permissions:
 
-1. Add the delegated permission in Azure.
-2. Re-run `npm run login` with all capabilities the replacement token should
-   retain.
-3. Stop `m365-webhook`.
-4. Replace only the `refreshToken` value in the configured state JSON, preserving
-   all subscription metadata, including `subscriptionId`,
-   `expirationDateTime`, `notificationUrl`, and `clientState`.
-5. Ensure the state remains readable only by the service account where the
-   operating system supports file modes.
-6. Restart the service.
+1. Add only the delegated permissions needed by the selected account.
+   For Inbox rule writes request both mailbox settings scope names. Microsoft
+   supports these permissions on [personal accounts](https://learn.microsoft.com/graph/api/mailfolder-post-messagerules?view=graph-rest-1.0).
+2. Build the plugin and standalone broker with the same feature policy. Back up
+   private state and stop all token writers before rotating an existing account.
+3. Use the same client and tenant. Have the account owner complete interactive
+   login with the full previous feature list plus the new feature. A list given
+   to `--features` replaces the defaults. `--scopes` takes precedence.
+4. For an existing mail account, follow the
+   [verified rotation instructions](../README.md#rotate-an-existing-mailbox).
+   This path needs mail read access to
+   verify the expected Inbox. It checks every delegated grant before replacing
+   the env seeds and active broker state, then expires the cached subscription
+   so the broker renews it. For a new account use a new private token file.
+5. Align the account's plugin and broker features and restart the broker.
+   Check subscription renewal, existing tools and account isolation. Keep
+   other accounts and their grants unchanged. To undo a change, disable the
+   added capability and restore compatible versions and configuration.
+   Follow the private backup instructions before restarting any writer.
+   Revoking a Microsoft grant is separate and can disrupt existing access.
 
 The plugin must not keep a separate refresh token when broker mode is enabled.
 That prevents competing refresh-token rotations.

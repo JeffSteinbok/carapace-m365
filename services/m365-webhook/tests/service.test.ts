@@ -459,6 +459,8 @@ describe("multiple broker accounts", () => {
     };
     const first = account("first", true);
     const second = account("second", false);
+    first.context.config.features.push("inbox-rules-write");
+    second.context.config.features.push("inbox-rules-read");
     const delivery = vi.spyOn(dispatch, "dispatchResults")
       .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
     first.fetchMessage.mockResolvedValueOnce({ id: "fresh", subject: "Test message" });
@@ -471,6 +473,14 @@ describe("multiple broker accounts", () => {
       expect((await callServer(port, { body, path: "/token/unknown", authorization: "Bearer first-secret" })).status).toBe(403);
       expect(JSON.parse((await callServer(port, { body, authorization: "Bearer first-secret" })).body).access_token).toBe("first-token");
       expect(JSON.parse((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).body).access_token).toBe("second-token");
+
+      for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite"]) {
+        const body = { scopes: [scope] };
+        expect((await callServer(port, { body, authorization: "Bearer first-secret" })).status).toBe(200);
+        expect((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).status)
+          .toBe(scope === "MailboxSettings.Read" ? 200 : 403);
+      }
+      expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["MailboxSettings.ReadWrite"]);
 
       const item = (subscriptionId: string, clientState: string, id: string) => ({ subscriptionId, clientState, resourceData: { id } });
       first.store.completeNotification("seen");

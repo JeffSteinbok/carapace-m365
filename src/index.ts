@@ -64,6 +64,7 @@ import {
   readOneDriveFile,
   uploadOneDriveFile,
 } from "./onedrive.js";
+import { inboxRuleAccess, ruleTools, runInboxRule } from "./inbox-rules.js";
 import { calendarEventPath } from "./graph-url.js";
 import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
 
@@ -83,6 +84,7 @@ const fileSourceConfig = {
 };
 
 const destructiveOperationConfig = {
+  inboxRuleAccess: Type.Optional(inboxRuleAccess),
   allowCalendarDeletion: Type.Optional(Type.Boolean({
     description: "Allow this account to delete or cancel calendar events. Defaults to false.",
   })),
@@ -124,7 +126,7 @@ const createBaseEntry = definePlugin({
     tokenBrokerSecret: Type.Optional(secretInputSchema(Type.String({ description: "Bearer secret used to authenticate to the token broker" }))),
     features: Type.Optional(
       Type.Array(Type.String(), {
-        description: "Microsoft 365 features to register. OneDrive requires explicit enablement.",
+        description: "Microsoft 365 features to register. OneDrive and Inbox rules require explicit enablement.",
       }),
     ),
     oneDriveDeniedPaths: Type.Optional(Type.Array(Type.String(), { description: "Denied OneDrive paths and descendants. Enables fail-closed reads and disables OneDrive writes." })),
@@ -144,6 +146,15 @@ const createBaseEntry = definePlugin({
   }),
 
   tools: (tool) => [
+    ...ruleTools.map(({ operation, parameters, description }) => tool({
+      name: `outlook_inbox_rules_${operation}`,
+      label: `Outlook Inbox rules — ${operation}`,
+      description,
+      parameters,
+      execute(params, config, ctx) {
+        return runInboxRule(operation, params, resolveConfig(config), config.inboxRuleAccess, ctx);
+      },
+    })),
 
     // -------------------------------------------------------------------------
     // Mail tools
@@ -911,9 +922,10 @@ const createBaseEntry = definePlugin({
     async execute(params, rawConfig, ctx) {
       const config = rawConfig as Parameters<typeof selectAccount>[0];
       try {
-        const account = selectAccount(config, ctx);
+        const ruleTool = definition.name.startsWith("outlook_inbox_rules_");
+        const account = selectAccount(config, ctx, ruleTool);
         const selected = account ?? config;
-        if (config.accounts || config.defaultAgents) {
+        if (config.accounts || config.defaultAgents || ruleTool) {
           const required = TOOL_REQUIRED_FEATURE[definition.name as keyof typeof TOOL_REQUIRED_FEATURE];
           const defaultOnly = definition.name === "outlook_search_store" || definition.name === "outlook_meeting";
           if ((account && defaultOnly) || !required || !isM365FeatureEnabled(configuredFeatures(selected), required)) {
@@ -930,6 +942,13 @@ const createBaseEntry = definePlugin({
 
 export const TOOL_REQUIRED_FEATURE = {
   outlook_inbox: "mail-read",
+  outlook_inbox_rules_create: "inbox-rules-write",
+  outlook_inbox_rules_delete: "inbox-rules-write",
+  outlook_inbox_rules_disable: "inbox-rules-write",
+  outlook_inbox_rules_enable: "inbox-rules-write",
+  outlook_inbox_rules_get: "inbox-rules-read",
+  outlook_inbox_rules_list: "inbox-rules-read",
+  outlook_inbox_rules_update: "inbox-rules-write",
   outlook_search: "mail-read",
   outlook_read: "mail-read",
   outlook_save_attachments: "mail-read",
@@ -980,6 +999,7 @@ type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typ
 function selectAccount(
   config: { accounts?: Record<string, MappedAccount>; defaultAgents?: string[] },
   ctx: ToolCallContext | undefined,
+  ruleTool: boolean,
 ): MappedAccount | undefined {
   if (!config.accounts && !config.defaultAgents) return undefined;
   if (!ctx?.agentId) throw new Error("An authenticated agent context is required");
@@ -993,6 +1013,12 @@ function selectAccount(
   if (defaultAllowed) throw new Error("Agent is assigned to multiple Microsoft 365 accounts");
   if (!account.tokenBrokerSecret.trim() || !account.tokenBrokerUrl.trim()) {
     throw new Error("Mapped Microsoft 365 account requires its own broker URL and secret");
+  }
+  if (ruleTool && (!Array.isArray(account.features) ||
+      Object.values(config.accounts ?? {}).some(other => other !== account &&
+        (other.tokenBrokerUrl.trim() === account.tokenBrokerUrl.trim() ||
+         other.tokenBrokerSecret.trim() === account.tokenBrokerSecret.trim())))) {
+    throw new Error("Inbox rules require explicit features and an isolated account broker");
   }
   const fallback = resolveConfig(config as Parameters<typeof resolveConfig>[0]);
   if (account.tokenBrokerUrl.trim() === fallback.tokenBrokerUrl

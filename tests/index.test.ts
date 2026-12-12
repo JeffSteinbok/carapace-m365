@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { issueReference } from "../src/local-file.js";
 import https from "node:https";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const scratch = resolve("tests", ".test-state");
@@ -12,9 +13,10 @@ afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-function mockHttpsSeq(...responses: Array<[string | Buffer[], number]>) {
-  const spy = vi.spyOn(https, "request");
-  for (const [body, status] of responses) {
+type MockResponse = [string | Buffer[], number, ((res: NodeJS.EventEmitter, req: NodeJS.EventEmitter) => void)?];
+function mockHttpsSeq(...responses: MockResponse[]) {
+  const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
+  for (const [body, status, finish] of responses) {
     const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void };
     res.statusCode = status;
     res.resume = () => {};
@@ -26,7 +28,9 @@ function mockHttpsSeq(...responses: Array<[string | Buffer[], number]>) {
         for (const chunk of typeof body === "string" ? [Buffer.from(body)] : body) {
           res.emit("data", chunk);
         }
+        if (finish) return finish(res, req);
         res.emit("end");
+        res.emit("close");
       }, 0);
       return req as unknown as ReturnType<typeof https.request>;
     });
@@ -514,26 +518,99 @@ describe("outlook_read", () => {
 // ---------------------------------------------------------------------------
 
 describe("outlook_send", () => {
-  it.each(["outlook_send", "outlook_save_draft"])("%s requires a workspace for local attachments", async (name) => {
-    const workspace = resolve("tests", "outlook-file-test-state");
-    mkdirSync(workspace, { recursive: true });
-    const source = resolve(workspace, "attachment.txt");
+  it.each(["outlook_send", "outlook_save_draft"])("%s requires account and action specific host approval", async name => {
+    const action = name === "outlook_send" ? "send" : "draft";
+    const host = { workspaceDir: resolve("tests", "mail-workspace"), agentId: "test" };
+    const root = resolve("tests", "mail-" + action);
+    const approvalDirectory = resolve("tests", "mail-approvals");
+    const dirs = [host.workspaceDir, root, approvalDirectory];
+    for (const dir of dirs) mkdirSync(dir, { mode: 0o700 });
+    const source = resolve(root, "attachment.txt");
     writeFileSync(source, "attachment");
-    const { api } = await loadPlugin();
-    const params = { to: "reader@example.com", subject: "Attachment", body: "See attached.", attachment: [source] };
-    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "draft-id" }), 200]);
     try {
+      const to = "reader@example.invalid";
+      const ref = await issueReference({
+        agent: host.agentId, account: "default", action, root, approvalDirectory,
+        file: "attachment.txt", destination: { to: [to], cc: [] },
+      });
+      const params = { to, subject: "Attachment", body: "See attached.", attachment: [ref] };
+      const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "draft-id" }), 200]);
+      const disabled = (await loadPlugin({ localFileRoots: [root] })).api.tools[name];
+      expect(resultText(await disabled(host).execute("id", params)).error).toContain("disabled");
+      const { api } = await loadPlugin({ localTransfers: { [action + "Root"]: root, approvalDirectory } });
       const tool = api.tools[name];
+      expect(tool.parameters.properties.attachment).toMatchObject({ maxItems: 10, uniqueItems: true });
+      const excessive = Array.from({ length: 11 }, (_, i) => String(i).padStart(64, "0"));
+      expect(resultText(await tool(host).execute("id", { ...params, attachment: excessive })).error)
+        .toContain("At most 10");
+      const other = api.tools[action === "send" ? "outlook_save_draft" : "outlook_send"];
+      expect(resultText(await other(host).execute("id", params)).error).toContain("disabled");
       expect(resultText(await tool.execute("id", params)).error).toContain("agent workspace");
-      expect(resultText(await tool({ workspaceDir: workspace }).execute("id", {
-        ...params, attachment: ["../outside.txt"],
-      })).error).toContain("allowed directory");
+      for (const change of [{ attachment: [source] }, { attachment: ["../outside.txt"] },
+        { to: "another@example.invalid" }, { cc: ["copy@example.invalid"] }, { attachment: [ref, ref] }]) {
+        expect(resultText(await tool(host).execute("id", { ...params, ...change })).error).toContain("reference");
+      }
+      expect(resultText(await tool(host).execute("id", { ...params, body: "é".repeat(2097152) })).error).toContain("Encoded");
       expect(spy).not.toHaveBeenCalled();
-      expect(resultText(await tool({ workspaceDir: workspace }).execute("id", params)).ok).toBe(true);
+      expect(resultText(await tool(host).execute("id", params)).ok).toBe(true);
+      expect(resultText(await tool(host).execute("id", params)).error).toContain("reference");
+      expect(spy).toHaveBeenCalledTimes(2);
     } finally {
-      rmSync(workspace, { recursive: true, force: true });
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(["error", "aborted", "close", "incomplete end", "multiple events", "token close"])(
+    "releases the attachment slot after %s and never retries a send", async interruption => {
+      const base = mkdtempSync(resolve("tests", "mail-interruption-"));
+      try {
+        const host = { workspaceDir: resolve(base, "workspace"), agentId: "test" };
+        const sendRoot = resolve(base, "send");
+        const draftRoot = resolve(base, "draft");
+        const approvalDirectory = resolve(base, "approvals");
+        for (const dir of [host.workspaceDir, sendRoot, draftRoot, approvalDirectory]) mkdirSync(dir, { mode: 0o700 });
+        const to = "reader@example.invalid";
+        const approve = async (action: "send" | "draft", root: string) => {
+          writeFileSync(resolve(root, "memo.txt"), action);
+          return issueReference({ agent: host.agentId, account: "default", action, root, approvalDirectory,
+            file: "memo.txt", destination: { to: [to], cc: [] } });
+        };
+        const send = await approve("send", sendRoot);
+        const draft = await approve("draft", draftRoot);
+        const { api } = await loadPlugin({ localTransfers: { sendRoot, draftRoot, approvalDirectory } });
+        const interrupt: MockResponse = ["partial", 202, (res, req) => {
+          if (interruption === "multiple events") {
+            res.emit("aborted");
+            res.emit("error", new Error("reset"));
+            res.emit("close");
+            req.emit("error", new Error("late request error"));
+            req.emit("timeout");
+          } else if (interruption === "incomplete end") {
+            Object.assign(res, { complete: false });
+            res.emit("end");
+          } else {
+            res.emit(interruption === "token close" ? "close" : interruption, new Error("interrupted"));
+          }
+        }];
+        const tokenFailed = interruption === "token close";
+        const first: MockResponse[] = tokenFailed ? [interrupt] : [[TOKEN, 200], interrupt];
+        const spy = mockHttpsSeq(...first, [TOKEN, 200], ['{"id":"recovered"}', 201]);
+        const failed = await api.tools.outlook_send(host).execute("send", {
+          to, subject: "Test", body: "Test", attachment: [send],
+        });
+        expect(resultText(failed).error).toContain("Incomplete HTTP response");
+        expect(spy).toHaveBeenCalledTimes(first.length);
+        expect(spy.mock.results.at(-1)?.value.destroy).not.toHaveBeenCalled();
+        const recovered = await api.tools.outlook_save_draft(host).execute("draft", { to, attachment: [draft] });
+        expect(resultText(recovered)).toMatchObject({ ok: true, draft_id: "recovered" });
+        const urls = spy.mock.calls.map(([url]) => String(url));
+        expect(urls.filter(url => url.endsWith("/me/sendMail"))).toHaveLength(tokenFailed ? 0 : 1);
+        expect(urls.at(-1)).toMatch(/\/me\/messages$/);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("returns error when to missing", async () => {
     const { api } = await loadPlugin();

@@ -2,22 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import https from "node:https";
-import { homedir } from "node:os";
+import { issueReference } from "../src/local-file.js";
 import { join, resolve } from "node:path";
 
 interface ToolDef {
-  (ctx: { workspaceDir: string }): ToolDef;
+  (ctx: { workspaceDir: string; agentId?: string }): ToolDef;
   name: string;
   execute: (id: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
 const scratch = resolve("tests", "onedrive-test-state");
 let tokenSequence = 0;
+const host = { agentId: "test", workspaceDir: join(scratch, "workspace") };
+const roots = {
+  uploadRoot: join(scratch, "upload"), downloadRoot: join(scratch, "download"),
+  approvalDirectory: join(scratch, "approvals"),
+};
 
-function makeApi(oneDriveDeniedPaths?: string[], localFileRoots?: string[]) {
+function makeApi(oneDriveDeniedPaths?: string[], localTransfers: object | null = roots) {
   const tools: Record<string, ToolDef> = {};
   return {
-    pluginConfig: { features: ["onedrive-write"], oneDriveDeniedPaths, localFileRoots },
+    pluginConfig: { features: ["onedrive-write"], oneDriveDeniedPaths, localTransfers: localTransfers ?? undefined, localFileRoots: [scratch] },
     registerTool(tool: unknown) {
       tools[(tool as ToolDef).name] = tool as ToolDef;
     },
@@ -30,7 +35,7 @@ function resultText(result: unknown): Record<string, unknown> {
 }
 
 function mockHttpsSeq(...responses: Array<[string | Buffer, number, Record<string, string>?]>) {
-  const spy = vi.spyOn(https, "request");
+  const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
   const writtenBodies: string[] = [];
   for (const [body, status, headers = {}] of responses) {
     const res = new EventEmitter() as NodeJS.EventEmitter & {
@@ -64,9 +69,9 @@ function mockHttpsSeq(...responses: Array<[string | Buffer, number, Record<strin
   return { spy, writtenBodies };
 }
 
-async function loadTools(denied?: string[], localFileRoots?: string[]) {
+async function loadTools(denied?: string[], localTransfers: object | null = roots) {
   const { createEntry } = await import("../src/index.js");
-  const api = makeApi(denied, localFileRoots);
+  const api = makeApi(denied, localTransfers);
   createEntry().register(api);
   return api.tools;
 }
@@ -74,6 +79,7 @@ async function loadTools(denied?: string[], localFileRoots?: string[]) {
 beforeEach(() => {
   rmSync(scratch, { recursive: true, force: true });
   mkdirSync(scratch, { recursive: true });
+  for (const dir of [host.workspaceDir, ...Object.values(roots)]) mkdirSync(dir, { mode: 0o700 });
   delete process.env.M365_CLIENT_ID;
   delete process.env.M365_CLIENT_SECRET;
   delete process.env.M365_REFRESH_TOKEN;
@@ -140,117 +146,122 @@ describe("OneDrive tools", () => {
     expect(String(spy.mock.calls[1][0])).toContain("Work%20Plans/Report%20%231.txt");
   });
 
-  it("downloads without silently overwriting local files", async () => {
-    mkdirSync(scratch, { recursive: true });
-    const output = join(scratch, "download.txt");
-    writeFileSync(output, "existing");
-    const tools = await loadTools();
-
-    const refused = resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", {
-      item_id: "item-1",
-      output_path: output,
-    }));
-    expect(refused.error).toContain("already exists");
-
-    mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 200], [Buffer.from("downloaded"), 200]);
-    const saved = resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", {
-      item_id: "item-1",
-      output_path: output,
-      overwrite: true,
-    }));
-    expect(saved.ok).toBe(true);
-    expect(existsSync(output)).toBe(true);
+  it("requires separate local permission even with cloud features and legacy roots", async () => {
+    const tools = await loadTools(undefined, null);
+    const { spy } = mockHttpsSeq();
+    expect(resultText(await tools.onedrive_download(host).execute("id", {
+      item_id: ITEM.id, output_path: "saved.txt",
+    })).error).toContain("disabled");
+    expect(resultText(await tools.onedrive_upload(host).execute("id", {
+      local_path: join(host.workspaceDir, "source.txt"),
+    })).error).toContain("disabled");
+    expect(spy).not.toHaveBeenCalled();
   });
 
-  it("refuses downloads outside the roots and through symlinks or hardlinks", async () => {
-    const workspace = join(scratch, "workspace");
-    mkdirSync(workspace);
-    const outside = join(scratch, "outside.txt");
+  it("never overwrites even with an explicit flag", async () => {
+    const output = join(roots.downloadRoot, "download.txt");
+    writeFileSync(output, "existing");
+    const tools = await loadTools();
+    const { spy } = mockHttpsSeq();
+    for (const overwrite of [false, true]) {
+      const refused = resultText(await tools.onedrive_download(host).execute("id", {
+        item_id: ITEM.id, output_path: "download.txt", overwrite,
+      }));
+      expect(refused.error).toContain(overwrite ? "disabled" : "already exists");
+    }
+    expect(readFileSync(output, "utf8")).toBe("existing");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("refuses absolute paths, escapes, missing parents, symlinks and hardlinks before Graph", async () => {
+    const outside = join(scratch, "gateway-config.json");
     writeFileSync(outside, "original");
-    symlinkSync(scratch, join(workspace, "linked-dir"));
-    symlinkSync(outside, join(workspace, "linked-file"));
-    linkSync(outside, join(workspace, "hardlinked-file"));
-    const tools = await loadTools(undefined, [scratch]);
-    const download = tools.onedrive_download({ workspaceDir: workspace });
+    symlinkSync(scratch, join(roots.downloadRoot, "linked-dir"));
+    symlinkSync(outside, join(roots.downloadRoot, "linked-file"));
+    linkSync(outside, join(roots.downloadRoot, "hardlinked-file"));
+    const tools = await loadTools();
     const { spy } = mockHttpsSeq();
     for (const output_path of [
-      outside, join(scratch, "new.txt"), "../new.txt", ".hidden", "linked-dir/outside.txt",
-      "linked-file", "hardlinked-file",
+      outside, join(roots.downloadRoot, "new.txt"), "../new.txt", ".hidden", "linked-dir/outside.txt",
+      "linked-file", "hardlinked-file", "missing/new.txt", "C:/config", "a\\b", "file:stream",
     ]) {
-      expect(resultText(await download.execute("id", { item_id: ITEM.id, output_path, overwrite: true })).error)
-        .toContain("allowed directory");
+      expect(resultText(await tools.onedrive_download(host).execute("id", { item_id: ITEM.id, output_path })).error).toBeTruthy();
     }
-    expect(resultText(await tools.onedrive_download.execute("id", { item_id: ITEM.id, output_path: outside })).error)
+    expect(resultText(await tools.onedrive_download.execute("id", { item_id: ITEM.id, output_path: "new.txt" })).error)
       .toContain("agent workspace");
     expect(spy).not.toHaveBeenCalled();
     expect(readFileSync(outside, "utf8")).toBe("original");
-    expect(existsSync(join(scratch, "new.txt"))).toBe(false);
+    expect(existsSync(join(roots.downloadRoot, "missing"))).toBe(false);
   });
 
-  it("uploads a small file and refuses remote overwrite by default", async () => {
-    mkdirSync(scratch, { recursive: true });
-    const source = join(scratch, "upload.txt");
-    writeFileSync(source, "upload body");
-    mockHttpsSeq(
-      [TOKEN, 200],
-      [JSON.stringify({ error: { code: "itemNotFound", message: "missing" } }), 404],
-      [JSON.stringify(ITEM), 201],
-    );
-    const tools = await loadTools();
-    const uploaded = resultText(await tools.onedrive_upload({ workspaceDir: scratch }).execute("id", {
-      local_path: "upload.txt",
-      parent_path: "Documents",
-    }));
-
-    expect(uploaded.ok).toBe(true);
-    expect((uploaded.item as Record<string, unknown>).id).toBe("item-1");
-  });
-
-  it("refuses disallowed local files before contacting Graph", async () => {
-    const workspace = join(scratch, "workspace");
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(scratch, "outside.txt"), "outside");
-    writeFileSync(join(workspace, ".hidden"), "hidden");
-    writeFileSync(join(workspace, "allowed.txt"), "allowed");
-    symlinkSync(join(scratch, "outside.txt"), join(workspace, "link.txt"));
-    symlinkSync(join(workspace, ".hidden"), join(workspace, "hidden-link.txt"));
-    const { spy } = mockHttpsSeq();
-    const tools = await loadTools();
-    const upload = tools.onedrive_upload({ workspaceDir: workspace });
-    for (const local_path of ["../outside.txt", "link.txt", ".hidden", "hidden-link.txt", join(homedir(), ".openclaw", ".env")]) {
-      expect(resultText(await upload.execute("id", { local_path })).error).toContain("allowed directory");
+  it("binds a single-use upload to the approved target and preserves remote conflict checks", async () => {
+    writeFileSync(join(roots.uploadRoot, "upload.txt"), "upload body");
+    const file_ref = await issueReference({
+      agent: host.agentId, account: "default", action: "upload", file: "upload.txt",
+      root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
+      destination: { parent_id: "", parent_path: "Documents", name: "upload.txt", overwrite: false },
+    });
+    const { spy, writtenBodies } = mockHttpsSeq([TOKEN, 200], ["{}", 404], [JSON.stringify(ITEM), 201]);
+    const upload = (await loadTools()).onedrive_upload(host);
+    const params = { file_ref, parent_path: "Documents" };
+    for (const change of [{ overwrite: true }, { name: "other" }, { parent_path: "Elsewhere" }]) {
+      expect(resultText(await upload.execute("id", { ...params, ...change })).error).toContain("reference");
     }
-    expect(resultText(await tools.onedrive_upload.execute("id", { local_path: join(workspace, "allowed.txt") })).error)
-      .toContain("agent workspace");
     expect(spy).not.toHaveBeenCalled();
+    expect(resultText(await upload.execute("id", params)).ok).toBe(true);
+    expect(writtenBodies.at(-1)).toBe("upload body");
+    expect(new URL(String(spy.mock.calls[2][0])).searchParams.get("@microsoft.graph.conflictBehavior")).toBe("fail");
+    expect(resultText(await upload.execute("id", params)).error).toContain("reference");
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
-  it("allows media and configured roots while protecting OpenClaw state", async () => {
-    const home = join(scratch, "home");
-    const state = join(home, ".openclaw");
-    const media = join(state, "media");
-    const workspace = join(scratch, "workspace");
-    const exportsDir = join(scratch, "exports");
-    for (const dir of [media, workspace, exportsDir]) mkdirSync(dir, { recursive: true });
-    const mediaFile = join(media, "media.txt");
-    const exportFile = join(exportsDir, "export.txt");
-    const stateFile = join(state, "settings.json");
-    for (const path of [mediaFile, exportFile, stateFile]) writeFileSync(path, "contents");
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    try {
-      const tools = await loadTools(undefined, [exportsDir, state]);
-      const upload = tools.onedrive_upload({ workspaceDir: workspace });
-      const { spy } = mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 201], [JSON.stringify(ITEM), 201]);
-      expect(resultText(await upload.execute("id", { local_path: stateFile, overwrite: true })).error)
-        .toContain("allowed directory");
-      expect(spy).not.toHaveBeenCalled();
-      for (const local_path of [mediaFile, exportFile]) {
-        expect(resultText(await upload.execute("id", { local_path, overwrite: true })).ok).toBe(true);
-      }
-    } finally {
-      vi.unstubAllEnvs();
+  it.each([
+    [409, "nameAlreadyExists", "409"],
+    [400, "notSupported", "400"],
+    [200, "unexpected update", "did not confirm file creation"],
+  ] as const)("fails closed after a missing-item check and HTTP %i on the conditional PUT", async (status, code, error) => {
+    const name = "late #1.txt";
+    writeFileSync(join(roots.uploadRoot, name), "synthetic");
+    const file_ref = await issueReference({
+      agent: host.agentId, account: "default", action: "upload", file: name,
+      root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
+      destination: { parent_id: "folder", parent_path: "", name, overwrite: false },
+    });
+    const response = status === 200 ? ITEM : { error: { code } };
+    const { spy } = mockHttpsSeq([TOKEN, 200], ["{}", 404], [JSON.stringify(response), status]);
+    const upload = (await loadTools()).onedrive_upload(host);
+    const result = resultText(await upload.execute("id", { file_ref, parent_id: "folder" }));
+    expect(result.error).toContain(error);
+    expect(spy).toHaveBeenCalledTimes(3);
+    const [, check, put] = spy.mock.calls;
+    expect(check[1]).toMatchObject({ method: "GET" });
+    expect(put[1]).toMatchObject({ method: "PUT" });
+    expect(String(put[0])).toBe("https://graph.microsoft.com/v1.0/me/drive/items/folder:/late%20%231.txt:/content?@microsoft.graph.conflictBehavior=fail");
+  });
+
+  it("requests replacement only with explicit matching host approval", async () => {
+    const name = "replacement.txt";
+    writeFileSync(join(roots.uploadRoot, name), "synthetic");
+    const file_ref = await issueReference({
+      agent: host.agentId, account: "default", action: "upload", file: name,
+      root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
+      destination: { parent_id: "", parent_path: "", name, overwrite: true },
+    });
+    const { spy } = mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 200]);
+    const upload = (await loadTools()).onedrive_upload(host);
+    expect(resultText(await upload.execute("id", { file_ref, overwrite: true })).ok).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(new URL(String(spy.mock.calls[1][0])).searchParams.get("@microsoft.graph.conflictBehavior")).toBe("replace");
+  });
+
+  it("never accepts raw workspace, media, credential or legacy paths as references", async () => {
+    const { spy } = mockHttpsSeq();
+    const upload = (await loadTools()).onedrive_upload(host);
+    for (const file_ref of ["../outside.txt", "link.txt", ".hidden", join(scratch, ".openclaw", "media", "file"),
+      join(scratch, ".openclaw", ".env"), join(roots.uploadRoot, "file.txt")]) {
+      expect(resultText(await upload.execute("id", { file_ref })).error).toContain("reference");
     }
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it("creates, moves, renames, and deletes items", async () => {
@@ -305,10 +316,10 @@ describe("OneDrive exclusion policy", () => {
   it.each(["onedrive_metadata", "onedrive_read", "onedrive_download", "onedrive_list"])("blocks denied descendants via IDs in %s", async name => {
     const { spy } = mockHttpsSeq([TOKEN, 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools[name]({ workspaceDir: scratch }).execute("id", { item_id: "item-1", output_path: join(scratch, "secret.txt") }));
+    const result = resultText(await tools[name](host).execute("id", { item_id: "item-1", output_path: "secret.txt" }));
     expect(result.error).toContain("denied");
     expect(spy.mock.calls.some(c => String(c[0]).endsWith("/content"))).toBe(false);
-    expect(existsSync(join(scratch, "secret.txt"))).toBe(false);
+    expect(existsSync(join(roots.downloadRoot, "secret.txt"))).toBe(false);
   });
 
   it.each(["/SECRETS/Report.txt", "Secrets\\Report.txt", "%53ecrets/Report.txt", "%2553ecrets/Report.txt", "Secrets/%2e%2e/Public", "Secrets%2fReport.txt"])("blocks normalized or encoded path %s", async path => {
@@ -355,7 +366,7 @@ describe("OneDrive exclusion policy", () => {
   });
 
   it.each(["onedrive_upload", "onedrive_create_folder", "onedrive_move", "onedrive_delete"])("blocks alternate write route %s before access", async name => {
-    const spy = vi.spyOn(https, "request");
+    const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
     const tools = await loadTools(["Secrets"]);
     expect(resultText(await tools[name].execute("id", { item_id: ITEM.id, new_name: "public.txt", name: "x", local_path: "x" })).error).toContain("writes are disabled");
     expect(spy).not.toHaveBeenCalled();
@@ -364,8 +375,8 @@ describe("OneDrive exclusion policy", () => {
   it("rechecks policy after downloading and refuses a file moved into exclusions", async () => {
     mockHttpsSeq([TOKEN, 200], ...allowed(), ["hello", 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", { item_id: ITEM.id, output_path: join(scratch, "moved.txt") })).error).toContain("denied");
-    expect(existsSync(join(scratch, "moved.txt"))).toBe(false);
+    expect(resultText(await tools.onedrive_download(host).execute("id", { item_id: ITEM.id, output_path: "moved.txt" })).error).toContain("denied");
+    expect(existsSync(join(roots.downloadRoot, "moved.txt"))).toBe(false);
   });
 
   it("supports a root deny and fails closed on malformed policy", async () => {
@@ -386,10 +397,18 @@ describe("OneDrive bounded reads and pagination", () => {
     expect(String(spy.mock.calls[2][0])).toBe("https://graph.microsoft.com/v1.0/me/drive/items/item-1/content");
   });
 
-  it("downloads a path through a correctly formed ID content URL", async () => {
-    const { spy } = mockHttpsSeq([TOKEN, 200], json(ITEM), ["hello", 200]);
+  it("publishes nothing when the response is shorter than the verified size", async () => {
+    mockHttpsSeq([TOKEN, 200], json(ITEM), ["short", 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_download({ workspaceDir: scratch }).execute("id", { path: "Report.txt", output_path: join(scratch, "path.txt") })).ok).toBe(true);
+    expect(resultText(await tools.onedrive_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).error).toContain("size changed");
+    expect(existsSync(join(roots.downloadRoot, "path.txt"))).toBe(false);
+  });
+
+  it("downloads a path through a correctly formed ID content URL", async () => {
+    const { spy } = mockHttpsSeq([TOKEN, 200], json({ ...ITEM, size: 5 }), ["hello", 200]);
+    const tools = await loadTools();
+    expect(resultText(await tools.onedrive_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).ok).toBe(true);
+    expect(readFileSync(join(roots.downloadRoot, "path.txt"), "utf8")).toBe("hello");
     expect(String(spy.mock.calls[2][0])).toMatch(/items\/item-1\/content$/);
   });
 

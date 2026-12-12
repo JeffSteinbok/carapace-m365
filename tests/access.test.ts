@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import https from "node:https";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { issueReference } from "../src/local-file.js";
 
 // Calendar access control: tools are registered as factories and receive the
 // trusted OpenClaw tool context; config.access.calendars gates each calendar.
@@ -27,7 +28,7 @@ afterEach(() => {
 });
 
 function mockHttpsSeq(...responses: Array<[string, number]>) {
-  const spy = vi.spyOn(https, "request");
+  const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected network request"); });
   for (const [body, status] of responses) {
     const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void };
     res.statusCode = status;
@@ -218,6 +219,69 @@ describe("writes", () => {
 });
 
 describe("mapped broker accounts", () => {
+  it("isolates default and mapped outbound grants and download roots before requesting a token", async () => {
+    const base = resolve("tests", "account-transfer-fixture");
+    const workspaceDir = resolve(base, "workspace");
+    const paths = (id: string) => ({
+      sendRoot: resolve(base, id, "send"),
+      approvalDirectory: resolve(base, id, "approvals"),
+      downloadRoot: resolve(base, id, "download"),
+    });
+    const primary = paths("primary");
+    const other = paths("other");
+    const features = ["mail-send", "onedrive-read"];
+    const setup = (localTransfers?: object) => loadPlugin({
+      defaultAgents: ["main"], features, localTransfers: primary,
+      tokenBrokerUrl: "https://first.example.invalid/token", tokenBrokerSecret: "first-test",
+      accounts: {
+        second: { agents: ["second"], features, localTransfers,
+          tokenBrokerUrl: "https://second.example.invalid/token", tokenBrokerSecret: "second-test" },
+      },
+    });
+    const to = "reader@example.invalid";
+    const host = { agentId: "second", workspaceDir };
+    const file = "sample.txt";
+    const approve = (account: string, agent: string, paths: typeof primary) => issueReference({
+      account, agent, action: "send", root: paths.sendRoot, approvalDirectory: paths.approvalDirectory,
+      file, destination: { to: [to], cc: [] },
+    });
+    const params = (ref: string) => ({ to, body: "body", subject: "subject", attachment: [ref] });
+    try {
+      for (const dir of [workspaceDir, ...Object.values(primary), ...Object.values(other)]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      writeFileSync(resolve(primary.sendRoot, file), "first");
+      writeFileSync(resolve(other.sendRoot, file), "second");
+      const first = await approve("default", "main", primary);
+      const second = await approve("accounts.second", "second", other);
+      const request = mockHttpsSeq([TOKEN, 200], ["", 202], [TOKEN, 200],
+        [JSON.stringify({ id: "drive-id", name: file, size: 5, file: {} }), 200], ["hello", 200]);
+      const missing = (await setup()).tools;
+      expect(text(await missing.outlook_send(host).execute("id", params(first))).error).toContain("disabled");
+      const shared = (await setup({ ...other, downloadRoot: primary.downloadRoot })).tools;
+      const download = { item_id: "drive-id", output_path: file };
+      expect(text(await shared.onedrive_download(host).execute("id", download)).error).toContain("disjoint");
+      const broken = (await setup({ sendRoot: resolve(base, "private-missing") })).tools;
+      const failure = text(await broken.onedrive_download({ ...main, workspaceDir }).execute("id", download));
+      expect(failure.error).toContain("path unavailable");
+      expect(failure.error).not.toContain(base);
+      const { tools } = await setup(other);
+      expect(text(await tools.outlook_send(host).execute("id", params(first))).error).toContain("reference");
+      expect(text(await tools.outlook_send({ ...main, workspaceDir }).execute("id", params(second))).error).toContain("reference");
+      for (const output_path of [resolve(primary.downloadRoot, file), "../../primary/download/sample.txt"]) {
+        expect(text(await tools.onedrive_download(host).execute("id", { ...download, output_path })).error).toBeTruthy();
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(text(await tools.outlook_send(host).execute("id", params(second))).ok).toBe(true);
+      expect(text(await tools.onedrive_download(host).execute("id", download)).ok).toBe(true);
+      expect(readFileSync(resolve(other.downloadRoot, file), "utf8")).toBe("hello");
+      expect(readdirSync(primary.downloadRoot)).toEqual([]);
+      expect(String(request.mock.calls[0][0])).toBe("https://second.example.invalid/token");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("searches the default and mapped mailboxes with the same query and separate broker tokens", async () => {
     const mainBroker = "https://main.example/token";
     const partnerBroker = "https://partner.example/token";
@@ -406,5 +470,152 @@ describe("Outlook attachment storage", () => {
     expect(result.count).toBe(0);
     expect(result.skipped_existing).toEqual(["linked.png"]);
     expect(readFileSync(target, "utf8")).toBe("target");
+  });
+});
+
+describe("opt-in mail report paths", () => {
+  const sessionKey = "agent:main:imessage:direct:reviewer";
+  const actor = {
+    agentId: "main", sessionKey, messageChannel: "imessage", requesterSenderId: "reviewer@example.invalid",
+    config: { accessGroups: { reviewer: { type: "message.senders", members: { imessage: ["reviewer@example.invalid"] } } } },
+  };
+  const features = ["mail-write", "mail-send", "onedrive-write"];
+  const params = (...attachment: string[]) => ({ to: "reader@example.invalid", subject: "Report", body: "See attached", attachment });
+  let home: string, workspaceDir: string, state: string, reports: string, costs: string, finance: string;
+  const costPeriod = "2026-01-05";
+  const financePeriod = "2026-01-06";
+  const policy = () => ({
+    agent: "main", actions: ["draft", "send"], senderGroup: "reviewer", sessionKey,
+    directories: [resolve(state, "published-reports/api-cost"), resolve(state, "published-reports/finance-snapshot")],
+  });
+  const host = (changes: Record<string, unknown> = {}) => ({ ...actor, workspaceDir, ...changes });
+
+  beforeEach(() => {
+    home = mkdtempSync(resolve("tests", "report-home-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", "");
+    workspaceDir = resolve(home, "agents/main");
+    state = resolve(home, ".openclaw");
+    reports = resolve(home, "shared/reports");
+    costs = resolve(state, "published-reports/api-cost", costPeriod, costPeriod + ".pdf");
+    finance = resolve(state, "published-reports/finance-snapshot", financePeriod, financePeriod + ".md");
+    for (const dir of [workspaceDir, state, reports, ...[costs, finance].map(file => resolve(file, ".."))]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    writeFileSync(costs, "synthetic weekly", { mode: 0o600 });
+    writeFileSync(finance, "synthetic snapshot", { mode: 0o600 });
+    writeFileSync(resolve(reports, "summary.pdf"), "synthetic summary");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each(["outlook_save_draft", "outlook_send"])("accepts dated publications on %s without staging or approvals", async name => {
+    const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
+    const { tools } = await loadPlugin({ features, defaultAgents: ["main", "finance"], mailAttachmentAccess: policy() });
+    expect(text(await tools[name](host()).execute("id", params(costs, finance))).ok).toBe(true);
+    const wire = JSON.parse(String(spy.mock.results[1].value.write.mock.calls[0][0]));
+    expect((wire.message ?? wire).attachments).toMatchObject([
+      { name: costPeriod + ".pdf", contentBytes: Buffer.from("synthetic weekly").toString("base64") },
+      { name: financePeriod + ".md", contentBytes: Buffer.from("synthetic snapshot").toString("base64") },
+    ]);
+    expect(JSON.stringify(wire)).not.toContain(home);
+  });
+
+  it("requires the trusted agent, direct session, channel and sender group for publications", async () => {
+    const spy = mockHttpsSeq();
+    const { tools } = await loadPlugin({ mailAttachmentAccess: policy(), defaultAgents: ["main", "finance"] });
+    for (const changes of [
+      { agentId: "finance" }, { agentId: undefined }, { sessionKey: "agent:main:imessage:group:reviewer" },
+      { messageChannel: "discord" }, { requesterSenderId: "other@example.invalid" }, { requesterSenderId: undefined },
+      { config: {} }, { workspaceDir: undefined },
+    ]) {
+      expect(text(await tools.outlook_send(host(changes)).execute("id", { ...params(costs), ...actor })).error).toBeTruthy();
+    }
+    for (const invalid of [
+      { ...policy(), senderGroup: undefined }, { ...policy(), sessionKey: undefined },
+      { ...policy(), agent: "*" }, { ...policy(), actions: ["draft"] }, { ...policy(), senderGroup: "*" },
+    ]) {
+      const { tools } = await loadPlugin({ mailAttachmentAccess: invalid });
+      expect(text(await tools.outlook_send(host()).execute("id", params(costs))).error).toBeTruthy();
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("excludes private originals, metadata, state, links, traversal and lookalike paths before Graph", async () => {
+    const spy = mockHttpsSeq();
+    const { tools } = await loadPlugin({ mailAttachmentAccess: policy(), localFileRoots: [home] });
+    const [costRoot] = policy().directories;
+    const denied = [
+      resolve(home, "agents/root/reports/api-cost", costPeriod + ".pdf"),
+      resolve(home, "agents/finance/reports", financePeriod + ".md"),
+      resolve(workspaceDir, "report.pdf"), resolve(state, "openclaw.json"), resolve(state, "media/report.pdf"),
+      resolve(costRoot, "latest.json"), resolve(costRoot, costPeriod, "report.json"),
+      resolve(costRoot, costPeriod, "2026-01-12.md"), resolve(costRoot + "-other", costPeriod, costPeriod + ".pdf"),
+      resolve(costRoot, ".publish-tmp", costPeriod + ".pdf"),
+    ];
+    for (const path of denied) {
+      mkdirSync(resolve(path, ".."), { recursive: true, mode: 0o700 });
+      writeFileSync(path, "never attach", { mode: 0o600 });
+    }
+    const linked = resolve(costRoot, costPeriod, costPeriod + ".md");
+    symlinkSync(finance, linked);
+    for (const path of [...denied, linked, costRoot + "/../api-cost/" + costPeriod + "/" + costPeriod + ".pdf"]) {
+      expect(text(await tools.outlook_save_draft(host()).execute("id", params(path))).error).toBeTruthy();
+    }
+    linkSync(finance, resolve(home, "linked.md"));
+    expect(text(await tools.outlook_save_draft(host()).execute("id", params(finance))).error).toBeTruthy();
+    if (process.platform !== "win32") {
+      chmodSync(costs, 0o644);
+      expect(text(await tools.outlook_send(host()).execute("id", params(costs))).error).toBeTruthy();
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("confines a general private report directory to its mapped account, agent and mail action", async () => {
+    const file = resolve(reports, "summary.pdf");
+    const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
+    const { tools } = await loadPlugin({
+      defaultAgents: ["main"], features, localFileRoots: [reports],
+      accounts: { mapped: {
+        agents: ["author", "other"], features, tokenBrokerUrl: "https://reports.example.invalid/token",
+        tokenBrokerSecret: "test-mapped", mailAttachmentAccess: { agent: "author", actions: ["draft"], directories: [reports] },
+      } },
+    });
+    const author = { agentId: "author", workspaceDir };
+    for (const agentId of ["main", "other"]) {
+      expect(text(await tools.outlook_save_draft({ agentId, workspaceDir }).execute("id", params(file))).error).toBeTruthy();
+    }
+    expect(text(await tools.outlook_send(author).execute("id", params(file))).error).toBeTruthy();
+    expect(text(await tools.onedrive_upload(author).execute("id", { file_ref: file })).error).toContain("disabled");
+    expect(text(await tools.onedrive_download(author).execute("id", { item_id: "item", output_path: "new" })).error).toContain("disabled");
+    expect(spy).not.toHaveBeenCalled();
+    expect(text(await tools.outlook_save_draft(author).execute("id", params(file))).ok).toBe(true);
+    expect(String(spy.mock.calls[0][0])).toBe("https://reports.example.invalid/token");
+  });
+
+  it("rejects broad or overlapping roots, including state, workspace and writable destinations", async () => {
+    const spy = mockHttpsSeq();
+    const [costRoot] = policy().directories;
+    const file = resolve(reports, "summary.pdf");
+    for (const directory of [home, workspaceDir, state, resolve(state, "published-reports"), resolve(state, "media")]) {
+      const { tools } = await loadPlugin({ mailAttachmentAccess: { ...policy(), directories: [reports, directory] } });
+      expect(text(await tools.outlook_send(host()).execute("id", params(file))).error).toBeTruthy();
+    }
+    for (const change of [
+      { localTransfers: { downloadRoot: reports } },
+      { localTransfers: { approvalDirectory: reports } },
+      { attachmentSaveDirectory: reports },
+      { accounts: { mapped: { agents: ["other"], features, tokenBrokerUrl: "https://mapped.example.invalid/token",
+        tokenBrokerSecret: "synthetic", mailAttachmentAccess: { agent: "other", actions: ["draft"], directories: [costRoot] } } },
+        defaultAgents: ["main"] },
+    ]) {
+      const { tools } = await loadPlugin({ ...change, mailAttachmentAccess: { ...policy(), directories: [costRoot, reports] } });
+      expect(text(await tools.outlook_send(host()).execute("id", params(file))).error).toBeTruthy();
+    }
+    expect(spy).not.toHaveBeenCalled();
   });
 });

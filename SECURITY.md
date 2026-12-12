@@ -43,17 +43,59 @@ that directory and its ancestors under operator control and use a different dire
 under a new name with owner-only permissions where supported. Existing files and
 symlinks at the destination name are skipped.
 
-Outlook send and draft attachments and OneDrive uploads require an existing
-workspace from the calling agent's OpenClaw context. Relative paths start at
-that workspace. The workspace and `~/.openclaw/media` are the default source
-directories. Set `localFileRoots` to an array of additional absolute source
-directories on the default or mapped account. Keep those directories limited
-to files that the account's agents may share. Source paths must stay inside an
-allowed root, including after resolving symlinks. Dotfiles, hidden directory
-components, and OpenClaw state outside the media directory are excluded.
+## Local transfers
 
-OneDrive downloads require an existing destination directory in the agent
-workspace or OpenClaw media directory. The download tool refuses symbolic
-links and replaces an existing regular file only with `overwrite: true`.
-Files with multiple hard links are excluded when reading or replacing local
-files.
+The [migration guide](README.md#local-file-transfers) describes separate,
+default-off account grants for draft attachments, sent attachments, OneDrive
+uploads and local downloads. Cloud read permission alone cannot enable local
+writes. The configured account and agent come from trusted host routing.
+The workspace and shared media directory have no implicit authority.
+
+The optional [mail attachment allowlist](README.md#attaching-published-reports)
+authorizes direct paths for one account, agent and named mail actions.
+It grants standing access to every eligible report in each listed directory,
+including future publications. It does not bind recipients. Limit the grant
+to trusted publishers and senders, and keep private originals outside the
+listed directories. State access is limited to dated PDF and Markdown
+publications in named collections with a verified sender and direct session.
+This exception never applies to uploads, downloads or local writes.
+
+For other exports the host issues short-lived random references in a private directory. Anyone
+who can write approval records, change the plugin configuration or run commands
+as the gateway user can authorize exports. Isolate the gateway from agent
+shells, file tools and untrusted local users. Keep roots, mount points and
+ancestors stable. Use local filesystems with reliable file identities, exclusive
+creation, rename and hard links. Use separate OS accounts or sandboxes if
+agents can otherwise access these files. Clear outstanding approvals before
+reassigning an agent, account or broker. Approval authorizes the specified
+file and destination, independently of any wider message or action review.
+
+Before transfer the plugin checks canonical paths, rejects hidden components,
+symlinks and multiply linked sources, verifies opened descriptors and budgets
+the full attachment batch before reading file data. For single-use references,
+it verifies the approved digest and claims each reference before requesting a token. Downloads are staged
+privately and published with a no-replacement hard link in the verified parent.
+After an interrupted process, inspect and remove abandoned private staging
+directories and claimed or expired records. Never execute downloaded files
+automatically.
+
+## Release verification and rescans
+
+For the [1.5.3 audit](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365/security-audit?version=1.5.3),
+track MCP01 against outbound approval, isolation and limits, and MCP07 against
+download isolation and atomic publication. For the
+[1.7.0 attachment memory finding](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365/security-audit?version=1.7.0),
+verify count limits in both tool schemas and handlers, bounded descriptor
+reads, aggregate and serialized sizes, duplicate file rejection, and concurrent
+requests. The cap spans sends and drafts through completion in one gateway
+JavaScript runtime. Budget separately for independent processes or isolates.
+The 1.7.1 candidate requires fresh scan evidence. Record the reviewed commit, tag, build workflow, package version
+and tarball SHA-512. Verify npm provenance against the repository, workflow,
+commit and digest, and compare the distributed artifact with the reviewed
+package. Review install permissions and Microsoft consent separately.
+
+Run AIG and ClawScan on the exact packaged candidate and record the version,
+digest, date, findings and results. Recheck purpose, credentials, persistence,
+instruction scope and installation against the shipped manifest, code and
+README. Retry the failed Endor scan separately. Failed or unavailable scans
+remain inconclusive. Local tests do not establish a clean external scan.

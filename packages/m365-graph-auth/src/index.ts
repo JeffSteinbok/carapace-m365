@@ -36,6 +36,7 @@ export interface HttpRequestOptions {
   headers?: Record<string, string>;
   body?: string | Buffer;
   timeoutMs?: number;
+  maxResponseBytes?: number;
 }
 
 export type HttpRequest = (options: HttpRequestOptions) => Promise<HttpResponse>;
@@ -84,6 +85,7 @@ export const nodeHttpRequest: HttpRequest = ({
   headers = {},
   body,
   timeoutMs = 30_000,
+  maxResponseBytes,
 }) => new Promise((resolve, reject) => {
   const parsed = new URL(url);
   const transport = parsed.protocol === "http:" ? http : https;
@@ -91,16 +93,42 @@ export const nodeHttpRequest: HttpRequest = ({
   if (body !== undefined && requestHeaders["Content-Length"] === undefined) {
     requestHeaders["Content-Length"] = String(Buffer.byteLength(body));
   }
-  const req = transport.request(parsed, {
+  // After headers Node can report an interruption only on IncomingMessage.
+  // Keep error listeners through close, but never process a second outcome.
+  let settled = false;
+  function fail(error: Error) {
+    if (settled) return;
+    settled = true;
+    reject(error);
+  }
+  const req = transport.request(url, {
     method,
     headers: requestHeaders,
     timeout: timeoutMs,
   }, (res) => {
     const chunks: Buffer[] = [];
+    let bytes = 0;
+    const interrupted = () => {
+      if (!settled) fail(new Error("Incomplete HTTP response. Check the operation status before retrying."));
+    };
+    res.on("error", interrupted);
+    res.once("aborted", interrupted);
+    res.once("close", interrupted);
     res.on("data", (chunk: Buffer | string) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      if (settled) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (maxResponseBytes !== undefined && bytes > maxResponseBytes) {
+        fail(new Error(`Microsoft Graph response exceeded ${maxResponseBytes} bytes`));
+        res.destroy();
+        return;
+      }
+      chunks.push(buffer);
     });
-    res.on("end", () => {
+    res.once("end", () => {
+      if (settled) return;
+      if (res.complete === false || res.aborted) return interrupted();
+      settled = true;
       resolve({
         status: res.statusCode ?? 0,
         headers: res.headers,
@@ -108,10 +136,11 @@ export const nodeHttpRequest: HttpRequest = ({
       });
     });
   });
-  req.on("error", reject);
+  req.on("error", fail);
   req.on("timeout", () => {
+    if (settled) return;
+    fail(new Error(`HTTP request timed out after ${timeoutMs}ms`));
     req.destroy();
-    reject(new Error(`HTTP request timed out after ${timeoutMs}ms`));
   });
   if (body !== undefined) req.write(body);
   req.end();

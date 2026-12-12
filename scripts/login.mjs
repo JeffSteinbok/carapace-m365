@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { prepareRotation, rollback } from "./rotation.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -32,7 +33,7 @@ function printHelp() {
   console.log(`Microsoft 365 PKCE login
 
 Usage:
-  npm run login
+  npm run login -- --token-file <new-private-file>
   npm run login -- --features mail-read,mail-send
   npm run login -- --scopes "Mail.Read Files.Read"
 
@@ -40,6 +41,10 @@ Options:
   --features <list>  Comma-separated feature names
   --device-code      Sign in on a separate device (requires public client flows)
   --token-file <p>   Write refresh token to a new private file
+  --env-file <p>     Existing private env file (repeatable, requires state and mailbox)
+  --webhook-state <p> Existing private webhook JSON
+  --expected-mailbox <address> Check inbox recipients before updating files
+  --rollback <dir>   Restore an unchanged installation from a private backup
   --scopes <list>    Explicit comma- or space-separated delegated scopes
   --client-id <id>   Azure application client ID
   --tenant <tenant>  consumers (default), common, organizations, or tenant ID
@@ -65,6 +70,18 @@ if (hasArg("list-features")) {
     );
   }
   process.exit(0);
+}
+
+if (hasArg("rollback")) {
+  try {
+    if (process.argv.length !== 4) throw new Error();
+    rollback(arg("rollback"));
+    console.log("Restored. Restart the webhook service.");
+    process.exit(0);
+  } catch {
+    console.error("Rollback refused or incomplete. Check backup and concurrent changes.");
+    process.exit(1);
+  }
 }
 
 const clientId = arg(
@@ -112,6 +129,7 @@ const scopes = normalizeGraphScopeNames([
   ...delegatedScopes,
   "offline_access",
   "openid",
+  ...(hasArg("env-file") ? ["profile", "email"] : []),
 ]);
 if (delegatedScopes.length === 0) {
   console.error("Error: select at least one feature or delegated scope.");
@@ -137,13 +155,6 @@ function base64url(buffer) {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
-}
-
-function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 function openBrowser(url) {
@@ -188,8 +199,15 @@ async function exchange(code) {
 }
 
 const tokenFile = arg("token-file", "");
-if ((hasArg("device-code") || hasArg("token-file")) && (!tokenFile || tokenFile.startsWith("--"))) {
-  console.error("Specify a new private path with --token-file.");
+let rotate;
+try {
+  const envFiles = process.argv.flatMap((value, i) => value === "--env-file" ? [process.argv[i + 1]] : []);
+  if (envFiles.length || hasArg("webhook-state") || hasArg("expected-mailbox")) {
+    if (hasArg("token-file")) throw new Error();
+    rotate = prepareRotation(envFiles, arg("webhook-state"), arg("expected-mailbox"));
+  } else if (!tokenFile || tokenFile.startsWith("--")) throw new Error();
+} catch {
+  console.error("Specify --token-file or check private --env-file, --webhook-state and --expected-mailbox inputs.");
   process.exit(1);
 }
 
@@ -217,7 +235,7 @@ async function deviceLogin() {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: device.device_code,
     });
-    if (tokens.refresh_token) return tokens.refresh_token;
+    if (tokens.refresh_token) return tokens;
     if (tokens.error === "authorization_pending") continue;
     if (tokens.error === "slow_down") {
       interval += 5;
@@ -228,16 +246,22 @@ async function deviceLogin() {
   throw new Error("The Microsoft device code expired");
 }
 
-function saveToken(token) {
+async function saveToken(tokens) {
+  if (rotate) {
+    await rotate(tokens, delegatedScopes);
+    console.log("Inbox verified and files updated. Restart the webhook service to renew subscriptions.");
+    return;
+  }
+  const token = tokens.refresh_token;
   writeFileSync(tokenFile, token + "\n", { mode: 0o600, flag: "wx" });
   console.log("Refresh token saved to the private output file.");
 }
 
 if (hasArg("device-code")) {
   try {
-    saveToken(await deviceLogin());
+    await saveToken(await deviceLogin());
   } catch (error) {
-    console.error(error.message);
+    console.error("Login or save failed. Check mailbox, scopes and concurrent changes.");
     process.exitCode = 1;
   }
 }
@@ -268,10 +292,9 @@ const server = http.createServer(async (req, res) => {
   }
   const authError = url.searchParams.get("error");
   if (authError) {
-    const description = url.searchParams.get("error_description") ?? "";
     res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(`<h1>Login failed</h1><p>${escapeHtml(authError)}: ${escapeHtml(description)}</p>`);
-    console.error(`Authorization failed: ${authError} — ${description}`);
+    res.end(`<h1>Login failed</h1>`);
+    console.error("Authorization failed.");
     server.close();
     process.exitCode = 1;
     return;
@@ -291,37 +314,19 @@ const server = http.createServer(async (req, res) => {
   try {
     const tokens = await exchange(code);
     if (tokens.error || !tokens.refresh_token) {
-      const description = tokens.error_description ?? "No refresh_token was returned.";
       res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(`<h1>Token exchange failed</h1><p>${escapeHtml(tokens.error ?? "error")}: ${escapeHtml(description)}</p>`);
-      console.error(`Token exchange failed: ${tokens.error ?? "error"} — ${description}`);
+      res.end(`<h1>Token exchange failed</h1>`);
+      console.error("Token exchange failed.");
       process.exitCode = 1;
       return;
     }
+    await saveToken(tokens);
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end("<h1>Signed in</h1><p>You can close this tab and return to the terminal.</p>");
-    if (tokenFile) {
-      saveToken(tokens.refresh_token);
-      return;
-    }
-    console.log("\nRefresh token acquired. Store it in the webhook service state or environment:\n");
-    console.log(`M365_REFRESH_TOKEN=${tokens.refresh_token}`);
-    console.log(`M365_FEATURES=${inferred.features.join(",")}`);
-    console.log("\nUse the same features in the plugin config:\n");
-    console.log(JSON.stringify({ features: inferred.features }, null, 2));
-    if (inferred.unknownScopes.length) {
-      console.warn(
-        `\nWarning: M365_FEATURES covers only recognized scopes; not covered: ${inferred.unknownScopes.join(", ")}`,
-      );
-      console.warn(
-        "Do not treat this as a complete broker allowlist. Update the shared feature policy and set the matching broker/plugin features manually.",
-      );
-    }
-    console.log();
   } catch (error) {
     res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
     res.end("<h1>Token exchange failed</h1>");
-    console.error(`Token exchange failed: ${error}`);
+    console.error("Login or save failed. Check mailbox, scopes and concurrent changes.");
     process.exitCode = 1;
   } finally {
     server.close();

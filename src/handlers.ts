@@ -5,12 +5,11 @@
  * Config is passed in; handlers never read env vars or plugin APIs directly.
  */
 
-import https from "node:https";
-import { basename } from "node:path";
-import { readLocalFile } from "./local-file.js";
+import { MAIL_COUNT_LIMIT, MAIL_REQUEST_LIMIT, readApprovedFiles, type TransferContext } from "./local-file.js";
 import { createHash } from "node:crypto";
 import {
   GraphTokenManager,
+  nodeHttpRequest,
   isM365FeatureEnabled,
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
@@ -32,7 +31,7 @@ export interface OutlookCalendarConfig {
   features: string[];
   oneDriveDeniedPaths?: string[];
   attachmentSaveDirectory?: string;
-  localFileRoots?: string[];
+  transferContext?: TransferContext;
   personalCalendarNames: string[];
   familyCalendarNames: string[];
   maskPrivateFamilyEvents?: boolean;
@@ -76,39 +75,21 @@ function httpPostJson(url: string, token: string, body: string): Promise<{ statu
   return httpRequest("POST", url, token, body);
 }
 
-function httpRequest(
+async function httpRequest(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   url: string,
   token: string,
   body?: string,
   extraHeaders: Record<string, string> = {},
 ): Promise<{ status: number; data: string }> {
-  return new Promise((resolve, reject) => {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      ...extraHeaders,
-    };
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      headers["Content-Length"] = String(Buffer.byteLength(body));
-    }
-    const req = https.request(url, { method, headers, timeout: 30_000 }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("end", () => resolve({
-        status: res.statusCode ?? 0,
-        data: Buffer.concat(chunks).toString("utf8"),
-      }));
-    });
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy();
-      reject(new Error("timeout"));
-    });
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    ...extraHeaders,
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await nodeHttpRequest({ method, url, headers, body });
+  return { status: response.status, data: response.body.toString("utf8") };
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,36 +1114,78 @@ export async function saveAttachments(
 // Send / Reply / Forward / Move / Flag handlers
 // ---------------------------------------------------------------------------
 
-async function readMessageAttachments(
-  paths: string[],
-  config: OutlookMailConfig,
-  workspaceDir: string | undefined,
-): Promise<Array<Record<string, unknown>>> {
-  const attachments: Array<Record<string, unknown>> = [];
-  for (const path of paths) {
-    const data = await readLocalFile(path, workspaceDir, config.localFileRoots);
-    attachments.push({
-      "@odata.type": "#microsoft.graph.fileAttachment",
-      name: basename(path),
-      contentBytes: data.toString("base64"),
-    });
-  }
-  return attachments;
+// Share the cap across plugin entries in the gateway, including reloads.
+// Hold each slot until Graph finishes, while the encoded request is retained.
+const attachmentSlots = Symbol.for("carapace-m365.attachmentSlots");
+const gateway = globalThis as typeof globalThis & { [attachmentSlots]?: Set<string> };
+const activeAccounts = gateway[attachmentSlots] ??= new Set<string>();
+const GATEWAY_ATTACHMENT_LIMIT = 4;
+
+interface DraftParams {
+  to?: string | string[];
+  cc?: string[];
+  subject?: string;
+  body?: string;
+  signature?: string;
+  attachment?: string[];
+  in_reply_to?: string;
+}
+interface SendParams extends DraftParams {
+  to: string | string[];
+  subject: string;
+  body: string;
+  references?: string;
 }
 
-export async function saveDraft(
-  config: OutlookMailConfig,
-  params: {
-    to?: string | string[];
-    cc?: string[];
-    subject?: string;
-    body?: string;
-    signature?: string;
-    attachment?: string[];
-    in_reply_to?: string;
-  },
-  workspaceDir?: string,
-): Promise<unknown> {
+function withAttachmentLimits<T extends DraftParams>(
+  execute: (config: OutlookMailConfig, params: T) => Promise<unknown>,
+) {
+  return async (config: OutlookMailConfig, params: T): Promise<unknown> => {
+    const refs = params.attachment;
+    if (refs === undefined || (Array.isArray(refs) && !refs.length)) return execute(config, params);
+    if (!Array.isArray(refs) || refs.length > MAIL_COUNT_LIMIT) {
+      throw new Error(`At most ${MAIL_COUNT_LIMIT} attachments are allowed`);
+    }
+    const account = config.transferContext?.account;
+    if (!account) throw new Error("Local attachments are disabled for this account");
+    if (activeAccounts.has(account) || activeAccounts.size >= GATEWAY_ATTACHMENT_LIMIT) {
+      throw new Error("Attachment processing is busy. Retry later.");
+    }
+    // Bound raw fields before constructing recipient objects and serializing
+    // the exact envelope. Empty addresses also cost JSON and object space.
+    let bytes = 0;
+    for (const value of [params.subject, params.body, params.signature, params.in_reply_to, params.to, params.cc]) {
+      for (const field of Array.isArray(value) ? value : [value ?? ""]) {
+        bytes += Buffer.byteLength(field) + (Array.isArray(value) ? 32 : 0);
+        if (bytes > MAIL_REQUEST_LIMIT) throw new Error("Encoded mail request size limit exceeded");
+      }
+    }
+    activeAccounts.add(account);
+    try {
+      return await execute(config, params);
+    } finally {
+      activeAccounts.delete(account);
+    }
+  };
+}
+
+async function attachFiles(
+  config: OutlookMailConfig, action: "send" | "draft", refs: string[], message: Record<string, unknown>,
+  to: string[], cc: string[] = [],
+) {
+  const target = { to: to.map(s => s.trim()), cc: cc.map(s => s.trim()) };
+  const attachment = (name: string, contentBytes = "") => ({
+    "@odata.type": "#microsoft.graph.fileAttachment", name, contentBytes,
+  });
+  const files = await readApprovedFiles(config.transferContext, action, refs, () => target, names => {
+    const draft = { ...message, attachments: names.map(name => attachment(name)) };
+    const request = action === "send" ? { message: draft, saveToSentItems: true } : draft;
+    return Buffer.byteLength(JSON.stringify(request));
+  });
+  message.attachments = files.map(({ name, data }) => attachment(name, data.toString("base64")));
+}
+
+export const saveDraft = withAttachmentLimits<DraftParams>(async (config, params) => {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
 
@@ -1183,29 +1206,16 @@ export async function saveDraft(
     message.internetMessageHeaders = [{ name: "In-Reply-To", value: params.in_reply_to }];
   }
   if (params.attachment?.length) {
-    message.attachments = await readMessageAttachments(params.attachment, config, workspaceDir);
+    await attachFiles(config, "draft", params.attachment, message, toList, params.cc);
   }
 
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
   const res = await graphPost(token, "/me/messages", message) as Record<string, unknown>;
   if (res.error) return { error: JSON.stringify(res.error) };
   return { ok: true, draft_id: res.id, message: `✓ Draft saved: ${params.subject ?? "(no subject)"}` };
-}
+});
 
-export async function sendMessage(
-  config: OutlookMailConfig,
-  params: {
-    to: string | string[];
-    cc?: string[];
-    subject: string;
-    body: string;
-    signature?: string;
-    attachment?: string[];
-    in_reply_to?: string;
-    references?: string;
-  },
-  workspaceDir?: string,
-): Promise<unknown> {
+export const sendMessage = withAttachmentLimits<SendParams>(async (config, params) => {
   if (!params.subject?.trim()) return { error: "subject is required" };
   if (!params.body?.trim()) return { error: "body is required" };
 
@@ -1228,7 +1238,7 @@ export async function sendMessage(
   }
 
   if (params.attachment?.length) {
-    message.attachments = await readMessageAttachments(params.attachment, config, workspaceDir);
+    await attachFiles(config, "send", params.attachment, message, toList, params.cc);
   }
 
   const token = await getGraphAccessToken(config, SCOPES.mailSend);
@@ -1240,7 +1250,7 @@ export async function sendMessage(
 
   const attNote = params.attachment?.length ? ` (${params.attachment.length} attachment(s))` : "";
   return { ok: true, message: `✓ Sent to ${toList.join(", ")}: ${params.subject}${attNote}` };
-}
+});
 
 export async function replyToMessage(
   config: OutlookMailConfig,

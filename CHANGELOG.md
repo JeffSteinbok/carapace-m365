@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.7.0 (unreleased)
+## 1.7.1 (unreleased)
+
+- **Breaking change for local transfers.** Local transfers are disabled by default. Migrate from workspace paths and `localFileRoots` to [private per-account directories and host-issued references](README.md#local-file-transfers).
+- Keep absolute report paths for Outlook drafts and sends with an explicit [per-account agent allowlist](README.md#attaching-published-reports). Other outbound files require host-issued approvals.
+- Bound Outlook attachments before buffering, including batches with both reports and approved files.
+- Restrict OneDrive downloads to new relative names with private staging and atomic publication.
+- Enforce the approved OneDrive conflict policy on the upload itself. Release attachment slots on interrupted responses without automatically resending mail.
+
+## 1.7.0
 
 - Add opt-in Outlook Inbox rule tools with separate delegated read and write grants, agent and sender checks, disabled creation and signed owner approval for higher-risk changes.
 - Check the complete delegated grant before saving a new token for rule access.

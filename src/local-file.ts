@@ -1,203 +1,380 @@
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath, stat } from "node:fs/promises";
+import { lstat, open, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
-const separators = process.platform === "win32" ? /[\\/]/ : /\//;
+export interface TransferRoots {
+  draftRoot?: string;
+  sendRoot?: string;
+  uploadRoot?: string;
+  downloadRoot?: string;
+  approvalDirectory?: string;
+}
+interface Account {
+  reportDirectories?: string[];
+  localTransfers?: TransferRoots;
+  attachmentSaveDirectory?: string;
+  directTokenStatePath?: string;
+}
+export interface TransferContext {
+  account: string;
+  agent?: string;
+  workspace?: string;
+  roots?: TransferRoots;
+  reportDirectories?: string[];
+  accounts: Account[];
+}
+
+const MiB = 1024 * 1024;
+export const MAIL_FILE_LIMIT = 2 * MiB;
+export const MAIL_TOTAL_LIMIT = 3 * MiB;
+export const MAIL_REQUEST_LIMIT = 4 * MiB;
+export const MAIL_COUNT_LIMIT = 10;
+export const ONEDRIVE_SIMPLE_UPLOAD_LIMIT = 4 * MiB;
+const lifetime = 5 * 60_000;
+const denied = () => new Error("Local file must be a visible file within an allowed directory");
+const invalid = () => new Error("Invalid, expired or already used host file reference");
 
 function sameFile(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function within(relativePath: string): boolean {
-  return relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
+function contains(root: string, path: string): boolean {
+  const fold = (value: string) => value.normalize("NFC").toLowerCase();
+  const rel = relative(fold(root), fold(path));
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function hasHiddenComponent(path: string): boolean {
-  return path.split(separators).some((part) => part.startsWith("."));
+function overlaps(a: string, b: string): boolean {
+  return contains(a, b) || contains(b, a);
 }
 
-async function ifPresent<T>(operation: Promise<T>): Promise<T | undefined> {
+function relativeFile(root: string, input: string): string {
+  if (typeof input !== "string" || input.split("/").some(part =>
+    !part || part.startsWith(".") || /[\\<>:"|?*\x00-\x1f]|[. ]$/.test(part) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) throw denied();
+  const path = join(root, input);
+  if (!contains(root, path)) throw denied();
+  return path;
+}
+
+async function privateDirectory(path: string): Promise<BigIntStats> {
+  const info = await lstat(path, { bigint: true });
+  if (!info.isDirectory() || (process.platform !== "win32" &&
+      (info.uid !== BigInt(process.getuid!()) || (info.mode & 0o077n) !== 0n))) {
+    throw new Error("Local transfers require private, owner-controlled directories (0700)");
+  }
+  return info;
+}
+
+function stateDirectory() {
+  return resolve(process.env.OPENCLAW_STATE_DIR?.trim() || join(homedir(), ".openclaw"));
+}
+
+// Only a named publication collection can be granted inside host state.
+// This exception is never used for transfer roots or approval records.
+export function isPublicationDirectory(path: string) {
+  return dirname(path) === join(stateDirectory(), "published-reports") &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(basename(path));
+}
+
+async function checkRoot(path: string, published = false) {
+  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path ||
+      (!published && path.split(sep).some(part => part.startsWith("."))) || contains(path, homedir()) ||
+      await realpath(path) !== path) throw denied();
+  if (published) await privateDirectory(dirname(path));
+  return privateDirectory(path);
+}
+
+async function canonicalIfPresent(path: string): Promise<string> {
   try {
-    return await operation;
+    return await realpath(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const parent = dirname(resolve(path));
+    if (parent === resolve(path)) throw error;
+    return join(await canonicalIfPresent(parent), basename(path));
+  }
+}
+
+// Check every configured account together. A local writer must never be able to
+// populate an approval directory or the source of another operation.
+export async function checkIsolation(accounts: Account[], workspace?: string): Promise<void> {
+  const roots: string[] = [];
+  const identities: BigIntStats[] = [];
+  const publications = new Set<string>();
+  async function add(root: string, published: boolean) {
+    const info = await checkRoot(root, published);
+    if (roots.some(other => overlaps(other, root)) || identities.some(other => sameFile(other, info))) {
+      throw new Error("Local transfer directories must be disjoint");
+    }
+    identities.push(info);
+    roots.push(root);
+    if (published) publications.add(root);
+  }
+  for (const account of accounts) {
+    for (const root of Object.values(account.localTransfers ?? {})) await add(root, false);
+    for (const dir of account.reportDirectories ?? []) await add(dir, isPublicationDirectory(dir));
+  }
+  if (!roots.length) return;
+  const protectedPaths = [
+    workspace, process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
+    ...accounts.flatMap(a => [a.attachmentSaveDirectory, a.directTokenStatePath]),
+  ];
+  async function protect(path: string, state = false) {
+    const canonical = await canonicalIfPresent(path);
+    for (const root of roots) {
+      if (state && publications.has(root) && canonical === stateDirectory()) continue;
+      if (overlaps(root, canonical) || overlaps(root, resolve(path))) {
+        throw new Error("Local transfer directories overlap protected storage");
+      }
+    }
+  }
+  for (const path of new Set([join(homedir(), ".openclaw"), stateDirectory()])) await protect(path, true);
+  for (const path of protectedPaths) if (path) await protect(path);
+}
+
+type Action = "send" | "draft" | "upload";
+async function requireContext(context: TransferContext) {
+  if (!context.agent || !context.workspace || !isAbsolute(context.workspace) ||
+      !(await lstat(await realpath(context.workspace))).isDirectory()) {
+    throw new Error("An authenticated agent and existing agent workspace are required");
+  }
+  await checkIsolation(context.accounts, context.workspace);
+}
+
+async function checkParent(root: string, path: string) {
+  const parent = dirname(path);
+  for (let dir = parent; dir !== root; dir = dirname(dir)) {
+    if (!contains(root, dir) || dirname(dir) === dir) throw denied();
+    await privateDirectory(dir);
+  }
+  if (await realpath(parent) !== parent) throw denied();
+  return privateDirectory(parent);
+}
+
+// Pin each descriptor during preflight. No file content is buffered until the
+// whole batch, including JSON overhead and base64 expansion, fits the budgets.
+async function openSource(root: string, input: string, maxBytes: number, privateFile = false) {
+  const path = relativeFile(root, input);
+  const parent = await checkParent(root, path);
+  const checked = await lstat(path, { bigint: true });
+  if (!checked.isFile() || checked.nlink !== 1n || await realpath(path) !== path) throw denied();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat({ bigint: true });
+    if (!info.isFile() || !sameFile(checked, info) || info.nlink !== 1n ||
+        await realpath(path) !== path || !sameFile(parent, await checkParent(root, path))) throw denied();
+    if (privateFile && process.platform !== "win32" &&
+        (info.uid !== BigInt(process.getuid!()) || (info.mode & 0o077n) !== 0n)) throw denied();
+    if (info.size > BigInt(maxBytes)) throw new Error(`File exceeds the limit of ${maxBytes} bytes`);
+    const size = Number(info.size);
+    return {
+      name: basename(path), size, info,
+      close: () => file.close(),
+      async read() {
+        const buffer = Buffer.alloc(size + 1);
+        let length = 0;
+        while (length < buffer.length) {
+          const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+          if (!bytesRead) break;
+          length += bytesRead;
+        }
+        const after = await file.stat({ bigint: true });
+        if (length !== size || after.size !== info.size || after.nlink !== 1n ||
+            after.ctimeNs !== info.ctimeNs) throw new Error("Local file changed while reading");
+        return buffer.subarray(0, size);
+      },
+    };
+  } catch (error) {
+    await file.close();
     throw error;
   }
 }
 
-async function contains(root: string, path: string): Promise<boolean> {
-  const folded = relative(root.toLowerCase(), path.toLowerCase());
-  if (!within(folded)) return false;
-  let ancestor = path;
-  for (const _component of folded.split(sep).filter(Boolean)) ancestor = dirname(ancestor);
-  // Compare identities so case variants work on case-insensitive volumes without
-  // trusting a differently-cased sibling on a case-sensitive volume.
-  const found = await ifPresent(stat(ancestor, { bigint: true }));
-  const expected = await ifPresent(stat(root, { bigint: true }));
-  return Boolean(expected && found && sameFile(expected, found));
+interface Grant {
+  account: string;
+  agent: string;
+  action: Action;
+  root: string;
+  file: string;
+  destination: { to: string[]; cc: string[] } |
+    { parent_id: string; parent_path: string; name: string; overwrite: boolean };
 }
+const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
-async function localFilePolicy(
-  input: string,
-  workspaceDir: string | undefined,
-  extraRoots: readonly string[],
-) {
-  if (!workspaceDir || !isAbsolute(workspaceDir)) {
-    throw new Error("An agent workspace is required to access local files");
-  }
-  const denied = new Error("Local file must be a visible file within an allowed directory");
-  if (!input || input.split(separators).includes("..")) throw denied;
-
-  const workspace = await ifPresent(realpath(workspaceDir));
-  if (!workspace || !(await stat(workspace)).isDirectory()) {
-    throw new Error("The agent workspace must be an existing directory");
-  }
-
-  const stateDir = join(homedir(), ".openclaw");
-  const realStateDir = await ifPresent(realpath(stateDir));
-  const mediaDir = join(stateDir, "media");
-  const realMediaDir = realStateDir && join(realStateDir, "media");
-  const hasMedia = realMediaDir !== undefined && await ifPresent(realpath(mediaDir)) === realMediaDir;
-
-  async function visible(path: string): Promise<boolean> {
-    for (const [state, media] of [[stateDir, mediaDir], [realStateDir, realMediaDir]]) {
-      if (state && within(relative(state.toLowerCase(), path.toLowerCase()))) {
-        return Boolean(hasMedia && media && await contains(media, path)
-          && !hasHiddenComponent(relative(media.toLowerCase(), path.toLowerCase())));
-      }
-    }
-    return !hasHiddenComponent(path);
-  }
-
-  const path = resolve(workspaceDir, input);
-  if (!(await visible(path))) throw denied;
-  const roots = [[resolve(workspaceDir), workspace]];
-  if (hasMedia && realMediaDir) roots.push([mediaDir, realMediaDir]);
-  for (const dir of extraRoots) {
-    if (!isAbsolute(dir)) throw new Error("localFileRoots must contain absolute directory paths");
-    const root = await ifPresent(realpath(dir));
-    if (root && (await stat(root)).isDirectory()) roots.push([resolve(dir), root]);
-  }
-
-  async function check(original: string, canonical: string): Promise<void> {
-    if (await visible(canonical)) {
-      for (const [root, realRoot] of roots) {
-        if ((await contains(root, original) || await contains(realRoot, original))
-            && await contains(realRoot, canonical)) return;
-      }
-    }
-    throw denied;
-  }
-
-  return { path, check, denied };
-}
-
-export async function readLocalFile(
-  input: string,
-  workspaceDir: string | undefined,
-  extraRoots: readonly string[] = [],
-  maxBytes?: number,
-): Promise<Buffer> {
-  const { path, check, denied } = await localFilePolicy(input, workspaceDir, extraRoots);
-  // Check the lexical path before resolving it and bind the open descriptor to
-  // the regular file examined before the open.
-  await check(path, path);
-  const canonical = await ifPresent(realpath(path));
-  if (!canonical) throw denied;
-  const checked = await lstat(canonical, { bigint: true });
-  await check(path, canonical);
-
-  const file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+// Used only by the trusted host helper. Never register this as a plugin tool.
+export async function issueReference({ approvalDirectory, ...grant }: Grant & { approvalDirectory: string }) {
+  if (!["send", "draft", "upload"].includes(grant.action) || !grant.agent || !grant.account ||
+      !grant.destination || overlaps(grant.root, approvalDirectory)) throw invalid();
+  await checkRoot(approvalDirectory);
+  await checkRoot(grant.root);
+  const source = await openSource(grant.root, grant.file, grant.action === "upload" ? ONEDRIVE_SIMPLE_UPLOAD_LIMIT : MAIL_FILE_LIMIT);
   try {
-    const info = await file.stat({ bigint: true });
-    if (!checked.isFile() || !info.isFile() || !sameFile(checked, info) || info.nlink !== 1n) throw denied;
-    if (await realpath(canonical) !== canonical) throw denied;
-    if (maxBytes === undefined) return await file.readFile();
-    if (info.size > BigInt(maxBytes)) throw new Error(`File exceeds the upload limit of ${maxBytes} bytes`);
-    const size = Number(info.size);
-    const buffer = Buffer.alloc(size + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
-    if (length > size) throw new Error("Local file changed while reading");
-    return buffer.subarray(0, length);
+    const sha256 = digest(await source.read());
+    const ref = randomBytes(32).toString("hex");
+    const record = JSON.stringify({ ...grant, sha256, expires: Date.now() + lifetime });
+    if (Buffer.byteLength(record) > 16384) throw invalid();
+    await writeFile(join(approvalDirectory, ref), record, { flag: "wx", mode: 0o600 });
+    return ref;
   } finally {
-    await file.close();
+    await source.close();
   }
 }
 
-export async function prepareLocalDownload(
-  input: string,
-  workspaceDir: string | undefined,
-  overwrite: boolean,
-) {
-  const { path, check, denied } = await localFilePolicy(input, workspaceDir, []);
-  const parent = dirname(path);
-  const canonicalParent = await ifPresent(realpath(parent));
-  if (!canonicalParent) throw new Error("Local download requires an existing destination directory");
-  const parentInfo = await lstat(canonicalParent, { bigint: true });
-  if (!parentInfo.isDirectory()) throw denied;
-  await check(path, join(canonicalParent, basename(path)));
-
-  // Walk the supplied parent path to refuse symlinks, including those whose
-  // destinations happen to stay inside the allowed root.
-  for (let directory = parent; dirname(directory) !== directory; directory = dirname(directory)) {
-    if ((await lstat(directory)).isSymbolicLink()) throw denied;
+async function loadReference(directory: string, ref: string) {
+  if (typeof ref !== "string" || !/^[a-f0-9]{64}$/.test(ref)) throw invalid();
+  try {
+    const record = await openSource(directory, ref, 16384, true);
+    try {
+      const grant = JSON.parse((await record.read()).toString()) as Grant & { expires: number; sha256: string };
+      return { grant, info: record.info };
+    } finally {
+      await record.close();
+    }
+  } catch {
+    throw invalid();
   }
-  const destination = join(canonicalParent, basename(path));
-  const existing = await ifPresent(lstat(destination, { bigint: true }));
-  if (existing && (!existing.isFile() || existing.nlink !== 1n)) throw denied;
-  if (existing && !overwrite) throw new Error("Local file already exists. Set overwrite=true to replace it.");
-  if (await realpath(parent) !== canonicalParent
-      || !sameFile(parentInfo, await lstat(canonicalParent, { bigint: true }))) throw denied;
+}
 
-  return {
-    destination,
-    async write(body: Buffer): Promise<void> {
-      // The child uses a pinned working directory so a rename or symlink swap
-      // cannot redirect creation to another directory after it checks identity.
-      const child = spawn(process.execPath, ["--input-type=commonjs", "-e", writeDownload, "--",
-        basename(destination), String(parentInfo.dev), String(parentInfo.ino),
-        existing ? String(existing.dev) : "", existing ? String(existing.ino) : "",
-      ], { cwd: canonicalParent, stdio: ["pipe", "ignore", "ignore"], env: {} });
-      await new Promise<void>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", (code) => {
-          if (code === 0) resolve();
-          else reject(new Error("Could not write a safe local download destination"));
-        });
-        child.stdin.on("error", reject);
-        child.stdin.end(body);
-      });
-    },
+export async function readApprovedFiles(
+  context: TransferContext | undefined, action: Action, refs: string[],
+  destination: (name: string) => Grant["destination"],
+  envelopeBytes?: (names: string[]) => number,
+) {
+  const upload = action === "upload";
+  const approvedRoot = context?.roots?.[`${action}Root`];
+  const directory = context?.roots?.approvalDirectory;
+  const reports = upload ? [] : context?.reportDirectories ?? [];
+  if (!context || (!reports.length && (!approvedRoot || !directory))) {
+    throw new Error(`Local ${action} transfers are disabled for this account`);
+  }
+  if (!Array.isArray(refs) || !refs.length || refs.length > (upload ? 1 : MAIL_COUNT_LIMIT) ||
+      new Set(refs).size !== refs.length) throw invalid();
+  await requireContext(context);
+  const sources: Awaited<ReturnType<typeof openSource>>[] = [];
+  try {
+    const records = new Map<number, Awaited<ReturnType<typeof loadReference>>>();
+    let total = 0;
+    let encoded = 0;
+    for (const [i, ref] of refs.entries()) {
+      if (typeof ref !== "string") throw invalid();
+      let source;
+      if (!upload && isAbsolute(ref)) {
+        const root = reports.find(dir => ref.startsWith(dir + sep));
+        if (!root) throw invalid();
+        const file = ref.slice(root.length + 1).split(sep).join("/");
+        const published = isPublicationDirectory(root);
+        if (published && !/^(\d{4}-\d{2}-\d{2})\/\1\.(?:md|pdf)$/.test(file)) throw denied();
+        source = await openSource(root, file, MAIL_FILE_LIMIT, published);
+      } else {
+        if (!approvedRoot || !directory) throw invalid();
+        const record = await loadReference(directory, ref);
+        const { grant } = record;
+        if (!grant || grant.account !== context.account || grant.agent !== context.agent ||
+            grant.action !== action || grant.root !== approvedRoot || !Number.isSafeInteger(grant.expires) ||
+            grant.expires <= Date.now() || grant.expires > Date.now() + lifetime ||
+            typeof grant.file !== "string" || !isDeepStrictEqual(grant.destination, destination(basename(grant.file)))) throw invalid();
+        records.set(i, record);
+        source = await openSource(approvedRoot, grant.file, upload ? ONEDRIVE_SIMPLE_UPLOAD_LIMIT : MAIL_FILE_LIMIT);
+      }
+      sources.push(source);
+      if (sources.some(other => other !== source && sameFile(other.info, source.info))) {
+        throw new Error("Duplicate attachment file");
+      }
+      total += source.size;
+      encoded += Math.ceil(source.size / 3) * 4;
+    }
+    if (!upload) {
+      if (total > MAIL_TOTAL_LIMIT) throw new Error("Total attachment size limit exceeded");
+      if (!envelopeBytes || envelopeBytes(sources.map(s => s.name)) + encoded > MAIL_REQUEST_LIMIT) {
+        throw new Error("Encoded mail request size limit exceeded");
+      }
+    }
+    const files = [];
+    for (const [i, source] of sources.entries()) {
+      const data = await source.read();
+      const record = records.get(i);
+      if (record && digest(data) !== record.grant.sha256) throw invalid();
+      files.push({ name: source.name, data });
+    }
+    // Only the consumer that moved the inspected record to its own unique
+    // path may use it. Concurrent unlink calls can both succeed on macOS.
+    // Never send after a partial claim or restore a claim on network failure.
+    for (const [i, record] of records) {
+      if (!directory) throw invalid();
+      const claimed = join(directory, ".claimed-" + randomBytes(32).toString("hex"));
+      try {
+        await rename(join(directory, refs[i]), claimed);
+        if (!sameFile(record.info, await lstat(claimed, { bigint: true }))) throw invalid();
+        await unlink(claimed);
+      } catch {
+        throw invalid();
+      }
+    }
+    if ([...records.values()].some(({ grant }) => grant.expires <= Date.now())) throw invalid();
+    return files;
+  } finally {
+    await Promise.all(sources.map(source => source.close()));
+  }
+}
+
+export async function prepareLocalDownload(input: string, context?: TransferContext) {
+  const root = context?.roots?.downloadRoot;
+  if (!root) throw new Error("Local download transfers are disabled for this account");
+  await requireContext(context);
+  const path = relativeFile(root, input);
+  const parent = dirname(path);
+  const info = await checkParent(root, path);
+  const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (existing) throw new Error("Local file already exists");
+  return async (body: Buffer): Promise<void> => {
+    // A pinned child cwd prevents a parent rename from redirecting publication.
+    // Pass the exact length so a broken pipe cannot publish a truncated file.
+    const child = spawn(process.execPath, ["--input-type=commonjs", "-e", writeDownload, "--",
+      basename(path), String(info.dev), String(info.ino), String(body.length), parent,
+    ], { cwd: parent, stdio: ["pipe", "ignore", "ignore"], env: {} });
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", code => code === 0 ? resolve() : reject(new Error("Could not write a safe local download destination")));
+      child.stdin.on("error", reject);
+      child.stdin.end(body);
+    });
   };
 }
 
-// Only the filename and previously checked identities are passed as arguments.
-// Use descriptor operations so overwrites never truncate an unchecked file.
 const writeDownload = `
-  const { constants, closeSync, fstatSync, ftruncateSync, openSync, readFileSync, statSync, writeFileSync } = require("node:fs");
-  const [name, parentDev, parentIno, fileDev, fileIno] = process.argv.slice(1);
-  const matches = (info, dev, ino) => info.dev === BigInt(dev) && info.ino === BigInt(ino);
-  const body = readFileSync(0);
-  if (!matches(statSync(".", { bigint: true }), parentDev, parentIno)) process.exit(1);
-  const flags = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    | (fileIno ? 0 : constants.O_CREAT | constants.O_EXCL);
-  const fd = openSync(name, flags, 0o600);
+  const fs = require("node:fs");
+  const [name, dev, ino, length, parent] = process.argv.slice(1);
+  const dir = fs.statSync(".", { bigint: true });
+  if (process.cwd() !== parent || dir.dev !== BigInt(dev) || dir.ino !== BigInt(ino) ||
+      (process.platform !== "win32" && (dir.uid !== BigInt(process.getuid()) || (dir.mode & 0o077n)))) process.exit(1);
+  const staging = fs.mkdtempSync(".m365-download-");
+  const file = staging + "/content";
   try {
-    const info = fstatSync(fd, { bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || (fileIno && !matches(info, fileDev, fileIno))) {
-      process.exitCode = 1;
-    } else {
-      writeFileSync(fd, body);
-      if (fileIno) ftruncateSync(fd, body.length);
+    const fd = fs.openSync(file, "wx", 0o600);
+    try {
+      const chunk = Buffer.alloc(65536);
+      let total = 0;
+      for (;;) {
+        const n = fs.readSync(0, chunk);
+        if (!n) break;
+        total += n;
+        if (total > Number(length)) throw new Error("Unexpected input");
+        fs.writeFileSync(fd, chunk.subarray(0, n));
+      }
+      if (total !== Number(length)) throw new Error("Incomplete input");
+    } finally {
+      fs.closeSync(fd);
     }
+    fs.linkSync(file, name);
   } finally {
-    closeSync(fd);
+    fs.rmSync(file, { force: true });
+    fs.rmdirSync(staging);
   }
 `;

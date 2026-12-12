@@ -301,6 +301,8 @@ confidential clients, see
 | `features` | `M365_FEATURES`, then `calendar-write,mail-write,mail-send,tasks-write` | Enabled tool capabilities; use the same list in the broker |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
+| `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
+| `localTransfers` | Off | [Per-account local file permissions](#local-file-transfers) |
 | `access` | — | Optional per-calendar read/write access control (see below) |
 
 ### Calendar deletion and attachment storage
@@ -324,6 +326,146 @@ control which account operations are available.
 
 Set these options on the plugin config for the default account or in the
 corresponding `accounts.<account-id>` entry for a mapped account.
+
+### Local file transfers
+
+**Migration for 1.7.1.** Local draft attachments, sent attachments, OneDrive
+uploads and OneDrive downloads start disabled. Existing `localFileRoots` entries
+are ignored. For recurring reports, keep using absolute paths in `attachment`
+after configuring [mail attachment access](#attaching-published-reports).
+For other files, migrate jobs to host-issued references. Mail without attachments and cloud-only OneDrive tools keep their
+existing feature checks. No new Microsoft scopes or sign-in are needed for the
+local controls. Outlook attachment saving retains its separate setting above.
+
+Set only the needed keys under the default plugin config or the selected
+`accounts.<id>` entry. Mapped accounts inherit no transfer permissions.
+Each `localTransfers` root enables one operation. Outbound references also
+need `approvalDirectory`. For example, an account with all four operations uses
+
+```json
+{
+  "localTransfers": {
+    "draftRoot": "/srv/transfers/a/drafts",
+    "sendRoot": "/srv/transfers/a/send",
+    "uploadRoot": "/srv/transfers/a/upload",
+    "downloadRoot": "/srv/transfers/a/download",
+    "approvalDirectory": "/srv/transfers/a/approvals"
+  }
+}
+```
+
+Create each directory first with its canonical absolute path and a different,
+non-nested location across all operations and accounts. Use owner-only
+directories (Unix mode `0700`, owned by the gateway user) including any
+subdirectories. Use an equivalent private ACL on Windows. Keep all directories
+and their ancestors under operator control, outside workspaces, media,
+configuration, secrets, mail stores and executable or watched directories.
+Do not use symlinks, hidden paths or shared mounts. Only stage reviewed
+copies of files for export. The host must supply an agent identity and an
+existing absolute workspace. That workspace grants no local file access.
+
+**Approving an outbound file.** The trusted operator reviews the file and
+destination, then runs the packaged helper as the gateway user outside the
+agent environment. Keep the helper, approval directory and gateway shell
+inaccessible to agents. Never pipe model-generated JSON directly to the helper.
+For a send from the default account, run this from the package directory
+
+```sh
+node dist/approve-transfer.js <<'JSON'
+{
+  "account": "default",
+  "agent": "main",
+  "action": "send",
+  "root": "/srv/transfers/a/send",
+  "approvalDirectory": "/srv/transfers/a/approvals",
+  "file": "report.pdf",
+  "destination": { "to": ["reader@example.invalid"], "cc": [] }
+}
+JSON
+```
+
+Give only the resulting opaque reference to the intended agent. Each reference
+covers one file and its SHA-256 digest, expires after five minutes and can be
+used once. For a mapped account use e.g. `"account": "accounts.partner"`.
+Use forward slashes for relative names. A failed attempt may consume references
+even if delivery fails. Check delivery before retrying with fresh approval.
+Remove unused expired records from the private approval directory.
+
+- For `outlook_send` and `outlook_save_draft`, pass references as
+  `attachment: ["<reference>"]`. Use action `send` or `draft` and its matching
+  root. Supply the exact ordered, trimmed To and CC arrays, including empty
+  arrays. Approval covers the file transfer to those recipients. Review
+  message text separately. Up to 10 files are allowed, with limits of 2 MiB
+  each, 3 MiB total and 4 MiB for the full JSON request including base64.
+  Encoding and message overhead reduce the usable total. Duplicate files are
+  rejected even with separate references. A gateway runtime processes one
+  attached message per account and four across accounts at a time. A busy
+  response leaves the references available until expiry. An interrupted
+  response releases the slot without resending. Check Sent Items or Drafts
+  before requesting fresh approval because Graph may have accepted the request.
+- For `onedrive_upload`, replace `local_path` with `file_ref`. Use action
+  `upload`, the upload root and a destination such as
+  `{"parent_id":"","parent_path":"Reports","name":"report.pdf","overwrite":false}`.
+  Include both parent fields and leave unused values empty. Pass matching
+  tool parameters. The limit is 4 MiB.
+- For `onedrive_download`, supply a relative `output_path` such as
+  `reports/report.pdf` under the download root. Omit `overwrite`. The parent
+  directory must exist and the filesystem must support hard links. The
+  result reports the relative name. Treat downloaded contents as untrusted.
+
+### Attaching published reports
+
+For a recurring report, configure `mailAttachmentAccess` on the default account
+or one `accounts.<id>` entry. This grants one named agent standing read access
+for the listed Outlook actions. No staging, per-file approval or
+`localTransfers` setting is needed. For example, a host that publishes weekly
+PDFs and Markdown snapshots can use this account configuration fragment
+
+```json
+{
+  "mailAttachmentAccess": {
+    "agent": "main",
+    "actions": ["draft", "send"],
+    "directories": [
+      "/Users/operator/.openclaw/published-reports/api-cost",
+      "/Users/operator/.openclaw/published-reports/finance-snapshot"
+    ],
+    "senderGroup": "reviewer",
+    "sessionKey": "agent:main:imessage:direct:reviewer"
+  }
+}
+```
+
+Replace the example paths, agent, trusted sender group and exact session
+key with your host's values. Use `["draft"]` to permit drafts alone. Existing
+account routing, `mail-write` for drafts and `mail-send` for sends still apply.
+Pass the original absolute path in either tool, for example
+
+```json
+{
+  "attachment": [
+    "/Users/operator/.openclaw/published-reports/api-cost/2026-01-05/2026-01-05.pdf"
+  ]
+}
+```
+
+- For ordinary directories such as `/srv/reports/published`, use dedicated
+  private directories outside the agent workspace, with the same isolation and
+  permission requirements as transfer roots. All visible regular files in those
+  directories and their private subdirectories are eligible. Keep private
+  originals elsewhere. If omitted for ordinary directories, `senderGroup` and
+  `sessionKey` impose no additional restrictions on the named agent.
+- Inside OpenClaw state, the only eligible directories are individual
+  `published-reports/<collection>` directories. These require both a verified
+  sender group and an exact direct session matching the agent and channel.
+  Only private dated files named `YYYY-MM-DD/YYYY-MM-DD.pdf` or `.md` with
+  matching dates qualify. The publication index, metadata, shared media and
+  other state remain inaccessible. Use canonical paths without `~` or links.
+- The same count, byte, encoding and concurrency limits apply to report paths
+  and references combined. This grant allows reuse with any mail recipients
+  otherwise permitted by the host. Use single-use references instead if each
+  destination needs approval. No local writes or OneDrive permissions are
+  granted. Remove the account’s `mailAttachmentAccess` to revoke path access.
 
 ### Calendar access control
 
@@ -515,15 +657,19 @@ both forms reject ambiguous requests containing both.
 | `onedrive_search` | `query`, `limit`, `cursor` | Search files and folders |
 | `onedrive_metadata` | `item_id` or `path` | Get item/root metadata |
 | `onedrive_read` | `item_id` or `path`, `offset`, `max_chars` | Read a bounded window of UTF-8 text (file limit 1 MiB) |
-| `onedrive_download` | `item_id` or `path`, `output_path`, `overwrite` | Download locally; existing files are preserved by default |
-| `onedrive_upload` | `local_path`, `name`, `parent_id` or `parent_path`, `overwrite` | Simple upload up to 4 MiB |
+| `onedrive_download` | `item_id` or `path`, `output_path` | Save a new file relative to the account’s private download directory |
+| `onedrive_upload` | `file_ref`, `name`, `parent_id` or `parent_path`, `overwrite` | Simple upload up to 4 MiB |
 | `onedrive_create_folder` | `name`, `parent_id` or `parent_path` | Create a folder with conflict behavior `fail` |
 | `onedrive_move` | source `item_id` or `path`, `new_name`, destination `parent_id` or `parent_path` | Move and/or rename |
 | `onedrive_delete` | `item_id` or `path` | Delete an item |
 
 Remote paths reject empty, `.` and `..` segments. Local downloads never
-overwrite unless `overwrite=true`. Uploads also refuse an existing remote name
-unless explicitly allowed.
+replace files. Unless the host approved replacement, uploads check for an
+existing name and also set [Graph’s conflict behavior](https://learn.microsoft.com/en-us/graph/api/resources/driveitem?view=graph-rest-1.0#instance-attributes)
+to `fail` on the PUT. If the name is taken during upload or Graph rejects the
+option, the tool stops without retrying. A create-only upload requires
+[HTTP 201 Created](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0#example-1-upload-a-new-file)
+to report success. Both tools require [local file permissions](#local-file-transfers).
 
 ### Personal OneDrive configuration and exclusions
 

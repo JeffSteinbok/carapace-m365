@@ -9,13 +9,16 @@ import {
   secretInputSchema,
   type ResolvedPluginConfig,
   isAccessControlled,
+  isSenderInGroup,
   type AccessConfig,
   type AccessOp,
   type PluginApi,
   type PluginEntry,
   type ToolCallContext,
 } from "carapace-plugin-sdk";
-import { Type } from "@sinclair/typebox";
+import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext, type TransferRoots } from "./local-file.js";
+import { Type, type Static } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
 import packageJson from "../package.json" with { type: "json" };
 import {
   DEFAULT_TOKEN_BROKER_URL,
@@ -77,11 +80,59 @@ import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
  */
 export const DEFAULT_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
 
+// Filesystem exceptions can expose private paths from a sibling account
+// while checking the complete set of roots. Keep those details off the tool.
+function transferError(error: unknown) {
+  const cause = error as NodeJS.ErrnoException;
+  return { error: cause.path ? "Local transfer path unavailable. Check private directories and permissions." : cause.message };
+}
+
+const transferContext = Symbol("transferContext");
+const privateRoot = (description: string) => Type.Optional(Type.String({ minLength: 1, description }));
+const mailAttachmentAccess = Type.Object({
+  agent: Type.String({ minLength: 1 }),
+  actions: Type.Array(Type.Union([Type.Literal("draft"), Type.Literal("send")]), { minItems: 1, uniqueItems: true }),
+  directories: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, uniqueItems: true }),
+  senderGroup: Type.Optional(Type.String({ minLength: 1 })),
+  sessionKey: Type.Optional(Type.String({ minLength: 1 })),
+}, {
+  additionalProperties: false,
+  description: "Allow one agent to attach reports by absolute path for the selected mail actions, without per-file approval.",
+});
+
+function permittedReportDirectories(
+  policy: Static<typeof mailAttachmentAccess> | undefined, tool: string, ctx: ToolCallContext,
+): string[] {
+  const action = tool === "outlook_send" ? "send" : tool === "outlook_save_draft" ? "draft" : undefined;
+  if (!action || !policy || !Value.Check(mailAttachmentAccess, policy) ||
+      !policy.actions.includes(action) || policy.agent === "*" || policy.agent !== ctx.agentId) return [];
+  if (policy.sessionKey && policy.sessionKey !== ctx.sessionKey) return [];
+  if (policy.senderGroup && (policy.senderGroup === "*" || !ctx.requesterSenderId?.trim() ||
+      !ctx.messageChannel?.trim() || !isSenderInGroup(policy.senderGroup, ctx))) return [];
+
+  // Publications under host state require a verified sender in an exact direct session.
+  const direct = policy.senderGroup && policy.sessionKey?.startsWith(`agent:${ctx.agentId}:${ctx.messageChannel}:direct:`);
+  return policy.directories.filter(dir => direct || !isPublicationDirectory(dir));
+}
+
 const fileSourceConfig = {
-  localFileRoots: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
-    description: "Additional absolute directories allowed as local file sources for Outlook attachments and OneDrive uploads.",
+  mailAttachmentAccess: Type.Optional(mailAttachmentAccess),
+  localTransfers: Type.Optional(Type.Object({
+    draftRoot: privateRoot("Private absolute directory enabling approved draft attachments."),
+    sendRoot: privateRoot("Private absolute directory enabling approved sent attachments."),
+    uploadRoot: privateRoot("Private absolute directory enabling approved OneDrive uploads."),
+    downloadRoot: privateRoot("Private absolute directory enabling new OneDrive downloads."),
+    approvalDirectory: privateRoot("Private host-only directory of single-use outbound file references."),
+  }, { additionalProperties: false })),
+  localFileRoots: Type.Optional(Type.Array(Type.String(), {
+    description: "Deprecated and ignored. Configure localTransfers separately for each account.",
   })),
 };
+const fileReference = Type.String({ pattern: "^[a-f0-9]{64}$", description: "Single-use host-approved file reference for this account, action and destination." });
+const mailAttachments = Type.Optional(Type.Array(Type.Union([
+  fileReference,
+  Type.String({ pattern: "^(?:/|[A-Za-z]:[\\\\/])", description: "Absolute report path expressly allowed for this account, agent and mail action." }),
+]), { maxItems: MAIL_COUNT_LIMIT, uniqueItems: true }));
 
 const destructiveOperationConfig = {
   inboxRuleAccess: Type.Optional(inboxRuleAccess),
@@ -242,15 +293,15 @@ const createBaseEntry = definePlugin({
         subject: Type.Optional(Type.String({ description: "Email subject line." })),
         body: Type.Optional(Type.String({ description: "Plain-text email body." })),
         cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipient email address(es)." })),
-        attachment: Type.Optional(Type.Array(Type.String(), { description: "Local file paths to attach. Relative paths start at the agent workspace." })),
+        attachment: mailAttachments,
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (for threading)." })),
         signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
       }),
-      async execute(params, config, ctx) {
+      async execute(params, config) {
         try {
-          return await saveDraft(resolveConfig(config), params, ctx?.workspaceDir);
+          return await saveDraft(resolveConfig(config), params);
         } catch (e) {
-          return { error: (e as Error).message };
+          return transferError(e);
         }
       },
     }),
@@ -264,16 +315,16 @@ const createBaseEntry = definePlugin({
         subject: Type.String({ description: "Email subject line." }),
         body: Type.String({ description: "Plain-text email body." }),
         cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipient email address(es)." })),
-        attachment: Type.Optional(Type.Array(Type.String(), { description: "Local file paths to attach. Relative paths start at the agent workspace." })),
+        attachment: mailAttachments,
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (enables threading). Include angle brackets, e.g. <abc@mail.example.com>." })),
         references: Type.Optional(Type.String({ description: "Space-separated list of Message-IDs for the full thread References header." })),
         signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
       }),
-      async execute(params, config, ctx) {
+      async execute(params, config) {
         try {
-          return await sendMessage(resolveConfig(config), params, ctx?.workspaceDir);
+          return await sendMessage(resolveConfig(config), params);
         } catch (e) {
-          return { error: (e as Error).message };
+          return transferError(e);
         }
       },
     }),
@@ -826,18 +877,17 @@ const createBaseEntry = definePlugin({
     tool({
       name: "onedrive_download",
       label: "OneDrive Download",
-      description: "Download a OneDrive file to a local path without overwriting unless explicitly requested.",
+      description: "Save a new file under this account's opt-in download directory. Never replaces files.",
       parameters: Type.Object({
         item_id: Type.Optional(Type.String({ description: "OneDrive file item ID. Mutually exclusive with path." })),
         path: Type.Optional(Type.String({ description: "OneDrive file path relative to the drive root." })),
-        output_path: Type.String({ description: "Local destination file path in an existing workspace or media directory." }),
-        overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing local file (default false)." })),
+        output_path: Type.String({ description: "Relative destination under the configured private download directory. Parent must exist." }),
       }),
-      async execute(params, config, ctx) {
+      async execute(params, config) {
         try {
-          return await downloadOneDriveFile(resolveConfig(config), params, ctx?.workspaceDir);
+          return await downloadOneDriveFile(resolveConfig(config), params);
         } catch (e) {
-          return { error: (e as Error).message };
+          return transferError(e);
         }
       },
     }),
@@ -847,17 +897,17 @@ const createBaseEntry = definePlugin({
       label: "OneDrive Upload",
       description: "Upload a local file up to 4 MiB to OneDrive.",
       parameters: Type.Object({
-        local_path: Type.String({ description: "Local file path to upload. Relative paths start at the agent workspace." }),
+        file_ref: fileReference,
         name: Type.Optional(Type.String({ description: "Remote file name. Defaults to the local basename." })),
         parent_id: Type.Optional(Type.String({ description: "Destination folder item ID. Mutually exclusive with parent_path." })),
         parent_path: Type.Optional(Type.String({ description: "Destination folder path relative to root. Omit for root." })),
         overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing remote file (default false)." })),
       }),
-      async execute(params, config, ctx) {
+      async execute(params, config) {
         try {
-          return await uploadOneDriveFile(resolveConfig(config), params, ctx?.workspaceDir);
+          return await uploadOneDriveFile(resolveConfig(config), params);
         } catch (e) {
-          return { error: (e as Error).message };
+          return transferError(e);
         }
       },
     }),
@@ -924,7 +974,7 @@ const createBaseEntry = definePlugin({
       try {
         const ruleTool = definition.name.startsWith("outlook_inbox_rules_");
         const account = selectAccount(config, ctx, ruleTool);
-        const selected = account ?? config;
+        const selected = account?.config ?? config;
         if (config.accounts || config.defaultAgents || ruleTool) {
           const required = TOOL_REQUIRED_FEATURE[definition.name as keyof typeof TOOL_REQUIRED_FEATURE];
           const defaultOnly = definition.name === "outlook_search_store" || definition.name === "outlook_meeting";
@@ -932,9 +982,30 @@ const createBaseEntry = definePlugin({
             return { error: "Tool unavailable for this Microsoft 365 account" };
           }
         }
-        return await definition.execute(params, selected, ctx);
+        if (!["outlook_save_attachments", "outlook_save_draft", "outlook_send", "onedrive_upload", "onedrive_download"].includes(definition.name)) {
+          return await definition.execute(params, selected, ctx);
+        }
+        // Only pass file policies into the transfer layer, never sibling credentials.
+        const accounts = [config, ...Object.values(config.accounts ?? {})].map(
+          ({ localTransfers, attachmentSaveDirectory, mailAttachmentAccess }) => ({
+            localTransfers, attachmentSaveDirectory, reportDirectories: mailAttachmentAccess?.directories,
+          }),
+        );
+        const scope: TransferContext = {
+          account: account ? `accounts.${account.id}` : "default",
+          agent: ctx?.agentId,
+          workspace: ctx?.workspaceDir,
+          roots: selected.localTransfers,
+          reportDirectories: permittedReportDirectories(selected.mailAttachmentAccess, definition.name, ctx),
+          accounts: [...accounts, { directTokenStatePath: resolveConfig(config).directTokenStatePath }],
+        };
+        if (definition.name === "outlook_save_attachments") {
+          await checkIsolation(scope.accounts, scope.workspace);
+        }
+        const scoped = { ...selected, [transferContext]: scope };
+        return await definition.execute(params, scoped, ctx);
       } catch (error) {
-        return { error: (error as Error).message };
+        return transferError(error);
       }
     },
   })),
@@ -997,16 +1068,22 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
 type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
 
 function selectAccount(
-  config: { accounts?: Record<string, MappedAccount>; defaultAgents?: string[] },
+  config: {
+    accounts?: Record<string, MappedAccount>;
+    defaultAgents?: string[];
+    localTransfers?: TransferRoots;
+    mailAttachmentAccess?: Static<typeof mailAttachmentAccess>;
+    attachmentSaveDirectory?: string;
+  },
   ctx: ToolCallContext | undefined,
   ruleTool: boolean,
-): MappedAccount | undefined {
+): { id: string; config: MappedAccount } | undefined {
   if (!config.accounts && !config.defaultAgents) return undefined;
   if (!ctx?.agentId) throw new Error("An authenticated agent context is required");
   const agentId = ctx.agentId;
-  const matches = Object.values(config.accounts ?? {}).filter((account) => account.agents.includes(agentId));
+  const matches = Object.entries(config.accounts ?? {}).filter(([, account]) => account.agents.includes(agentId));
   if (matches.length > 1) throw new Error("Agent is assigned to multiple Microsoft 365 accounts");
-  const account = matches[0];
+  const account = matches[0]?.[1];
   const defaultAllowed = config.defaultAgents?.includes(agentId);
   if (!account && defaultAllowed) return undefined;
   if (!account) throw new Error("Agent has no Microsoft 365 account assignment");
@@ -1025,7 +1102,14 @@ function selectAccount(
       || account.tokenBrokerSecret.trim() === fallback.tokenBrokerSecret) {
     throw new Error("Mapped Microsoft 365 account shares default broker credentials or URL");
   }
-  return { ...account, familyCalendarNames: account.familyCalendarNames ?? [], personalCalendarNames: account.personalCalendarNames ?? [] };
+  return {
+    id: matches[0][0],
+    config: {
+      ...account,
+      familyCalendarNames: account.familyCalendarNames ?? [],
+      personalCalendarNames: account.personalCalendarNames ?? [],
+    },
+  };
 }
 
 export function createEntry(): PluginEntry {
@@ -1126,7 +1210,7 @@ export function resolveConfig(config: {
   features?: string[];
   oneDriveDeniedPaths?: string[];
   attachmentSaveDirectory?: string;
-  localFileRoots?: string[];
+  [transferContext]?: TransferContext;
   personalCalendarNames?: string[];
   familyCalendarNames?: string[];
   maskPrivateFamilyEvents?: boolean;
@@ -1154,7 +1238,7 @@ export function resolveConfig(config: {
     features: configuredFeatures(config),
     oneDriveDeniedPaths: config.oneDriveDeniedPaths,
     attachmentSaveDirectory: config.attachmentSaveDirectory,
-    localFileRoots: config.localFileRoots,
+    transferContext: config[transferContext],
     maskPrivateFamilyEvents: config.maskPrivateFamilyEvents,
     personalCalendarNames: parseNames(
       config.personalCalendarNames,

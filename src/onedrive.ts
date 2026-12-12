@@ -1,15 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import https from "node:https";
-import { prepareLocalDownload, readLocalFile } from "./local-file.js";
-import { basename } from "node:path";
+import { prepareLocalDownload, readApprovedFiles } from "./local-file.js";
 import {
   getGraphAccessToken,
   type OutlookConfig,
 } from "./handlers.js";
-import { isM365FeatureEnabled } from "@carapace/m365-graph-auth";
+import { isM365FeatureEnabled, nodeHttpRequest, type HttpResponse } from "@carapace/m365-graph-auth";
 
 import { continuationPath, GRAPH_BASE } from "./graph-url.js";
-export const ONEDRIVE_SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;
+export { ONEDRIVE_SIMPLE_UPLOAD_LIMIT } from "./local-file.js";
 export const ONEDRIVE_DOWNLOAD_LIMIT = 100 * 1024 * 1024;
 const FILES_READ = ["Files.Read"] as const;
 const FILES_WRITE = ["Files.ReadWrite"] as const;
@@ -18,12 +16,6 @@ function filesReadScopes(config: OutlookConfig): readonly ["Files.Read"] | reado
   return isM365FeatureEnabled(config.features, "onedrive-write")
     ? FILES_WRITE
     : FILES_READ;
-}
-
-interface GraphResponse {
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: Buffer;
 }
 
 interface DriveAddress {
@@ -52,7 +44,7 @@ interface DriveItem {
   [key: string]: unknown;
 }
 
-function request(
+async function request(
   method: string,
   url: string,
   token: string,
@@ -61,78 +53,25 @@ function request(
   redirects = 0,
   maxResponseBytes = 4 * 1024 * 1024,
   allowRedirects = false,
-): Promise<GraphResponse> {
-  return new Promise((resolveRequest, reject) => {
-    let rejected = false;
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (body !== undefined) {
-      headers["Content-Type"] = contentType ?? "application/json";
-      headers["Content-Length"] = String(Buffer.byteLength(body));
+): Promise<HttpResponse> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = contentType ?? "application/json";
+  const response = await nodeHttpRequest({ method, url, headers, body, maxResponseBytes });
+  const location = response.headers?.location;
+  if (allowRedirects && response.status >= 300 && response.status < 400 && location && redirects < 5) {
+    const next = new URL(location, url);
+    if (next.protocol !== "https:" || next.username || next.password) {
+      throw new Error("Unsafe content redirect");
     }
-    const req = https.request(url, { method, headers, timeout: 30_000 }, (res) => {
-      const chunks: Buffer[] = [];
-      let responseBytes = 0;
-      res.on("data", (chunk: Buffer | string) => {
-        if (rejected) return;
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        responseBytes += buffer.length;
-        if (maxResponseBytes !== undefined && responseBytes > maxResponseBytes) {
-          rejected = true;
-          res.destroy();
-          req.destroy();
-          reject(new Error(`Microsoft Graph response exceeded ${maxResponseBytes} bytes`));
-          return;
-        }
-        chunks.push(buffer);
-      });
-      res.on("end", () => {
-        if (rejected) return;
-        const status = res.statusCode ?? 0;
-        const location = res.headers?.location;
-        if (allowRedirects && status >= 300 && status < 400 && location && redirects < 5) {
-          const next = new URL(location, url);
-          if (next.protocol !== "https:" || next.username || next.password) {
-            reject(new Error("Unsafe content redirect"));
-            return;
-          }
-          const sameOrigin = next.origin === new URL(url).origin;
-          void request(
-            "GET",
-            next.toString(),
-            sameOrigin ? token : "",
-            undefined,
-            undefined,
-            redirects + 1,
-            maxResponseBytes,
-            allowRedirects,
-          )
-            .then(resolveRequest, reject);
-          return;
-        }
-        resolveRequest({
-          status,
-          headers: res.headers ?? {},
-          body: Buffer.concat(chunks),
-        });
-      });
-      res.on("error", (error) => {
-        if (!rejected) reject(error);
-      });
-    });
-    req.on("error", (error) => {
-      if (!rejected) reject(error);
-    });
-    req.on("timeout", () => {
-      req.destroy();
-      reject(new Error("Microsoft Graph request timed out"));
-    });
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
+    const sameOrigin = next.origin === new URL(url).origin;
+    return request("GET", next.toString(), sameOrigin ? token : "", undefined, undefined,
+      redirects + 1, maxResponseBytes, true);
+  }
+  return response;
 }
 
-function graphError(response: GraphResponse): Error {
+function graphError(response: HttpResponse): Error {
   let message = "";
   try {
     const parsed = JSON.parse(response.body.toString("utf8")) as {
@@ -424,49 +363,60 @@ export async function readOneDriveFile(config: OutlookConfig, params: DriveAddre
 export async function downloadOneDriveFile(
   config: OutlookConfig,
   params: DriveAddress & { output_path: string; overwrite?: boolean },
-  workspaceDir?: string,
 ): Promise<unknown> {
   validateAddress(params, false);
-  const outputPath = params.output_path?.trim();
+  const outputPath = params.output_path;
   if (!outputPath) return { error: "output_path is required" };
-  const { destination, write } = await prepareLocalDownload(outputPath, workspaceDir, params.overwrite === true);
-  const { body } = await fileContent(config, params, ONEDRIVE_DOWNLOAD_LIMIT);
+  if (params.overwrite !== undefined && params.overwrite !== false) throw new Error("Local overwrite is disabled");
+  const write = await prepareLocalDownload(outputPath, config.transferContext);
+  const { item, body } = await fileContent(config, params, ONEDRIVE_DOWNLOAD_LIMIT);
+  if (body.length !== item.size) throw new Error("OneDrive download size changed during transfer");
   await write(body);
-  return { ok: true, path: destination, size: body.length };
+  return { ok: true, path: outputPath, size: body.length };
 }
 
 export async function uploadOneDriveFile(
   config: OutlookConfig,
   params: ParentAddress & {
-    local_path: string;
+    file_ref: string;
     name?: string;
     overwrite?: boolean;
   },
-  workspaceDir?: string,
 ): Promise<unknown> {
   assertWritesAllowed(config);
-  validateParent(params);
-  const localPath = params.local_path?.trim();
-  if (!localPath) return { error: "local_path is required" };
-  const body = await readLocalFile(localPath, workspaceDir, config.localFileRoots, ONEDRIVE_SIMPLE_UPLOAD_LIMIT);
-  const name = params.name?.trim() || basename(localPath);
-  const destinationPath = childItemPath(params, name);
+  // Snapshot the approved target once, before any asynchronous work.
+  const { file_ref, overwrite = false } = params;
+  if (typeof overwrite !== "boolean") throw new Error("Invalid overwrite flag");
+  const parent = { parent_id: params.parent_id?.trim() ?? "", parent_path: params.parent_path?.trim() ?? "" };
+  validateParent(parent);
+  const requestedName = params.name?.trim();
+  const destination = (filename: string) => ({ ...parent, name: requestedName || filename, overwrite });
+  const [source] = await readApprovedFiles(config.transferContext, "upload", [file_ref], destination);
+  const body = source.data;
+  const { name } = destination(source.name);
+  const destinationPath = childItemPath(parent, name);
   const token = await getGraphAccessToken(config, FILES_WRITE);
-  if (!params.overwrite) {
+  if (!overwrite) {
     const existing = await request("GET", `${GRAPH_BASE}${destinationPath}`, token);
     if (existing.status >= 200 && existing.status < 300) {
-      return { error: `A OneDrive item named '${name}' already exists. Set overwrite=true to replace it.` };
+      return { error: `A OneDrive item named '${name}' already exists. Replacing it requires fresh host approval with overwrite=true.` };
     }
     if (existing.status !== 404) throw graphError(existing);
   }
+  // The GET is advisory. Graph defaults to replacement, so the PUT itself
+  // must carry the approved conflict policy. Never retry without the guard.
+  const conflict = overwrite ? "replace" : "fail";
   const response = await request(
     "PUT",
-    `${GRAPH_BASE}${destinationPath}:/content`,
+    `${GRAPH_BASE}${destinationPath}:/content?@microsoft.graph.conflictBehavior=${conflict}`,
     token,
     body,
     "application/octet-stream",
   );
   if (response.status < 200 || response.status >= 300) throw graphError(response);
+  if (!overwrite && response.status !== 201) {
+    throw new Error("OneDrive did not confirm file creation. Check the destination before retrying.");
+  }
   const item = JSON.parse(response.body.toString("utf8")) as DriveItem;
   return { ok: true, item: formatItem(item) };
 }

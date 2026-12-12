@@ -32,6 +32,12 @@ selected files in a private staging directory.
 node migration/migrate.mjs --root "$STAGING" --config openclaw.json --env broker.env --text AGENTS.md
 ```
 
+Run the [read-only scheduler audit](.github/agents/m365-migrate.agent.md#read-only-scheduler-audit)
+separately for exports containing encoded `job_json` rows. Affected jobs
+require scheduler-supported updates and a fresh export. List independent
+tools with overlapping prefixes by exact name in a verified `--other-tools`
+inventory. Stop on mixed scripts or ambiguous wildcards.
+
 The [agent guide](.github/agents/m365-migrate.agent.md) covers supported inputs,
 wildcards, explicit approval, verification and rollback. Keep the reviewed
 commit, original artifacts and plan ID until you verify the full cutover.

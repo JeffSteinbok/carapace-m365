@@ -333,3 +333,134 @@ it("previews the actual onedrive-read feature and command changes even in one fi
   expect(read("broker.env")).toBe(env);
   expect(read("script")).toBe(env + command);
 });
+
+function exportRow(payload, metadata = {}) {
+  const job = { id: secret, enabled: false, payload, ...metadata };
+  return {
+    job_id: secret, enabled: Number(job.enabled), payload_kind: payload.kind,
+    state_json: JSON.stringify({ status: secret }), job_json: JSON.stringify(job),
+  };
+}
+
+it("audits all encoded rows with redacted diagnostics, including disabled commands and managed caps", () => {
+  const provenance = { scheduledToolPolicy: { ownerSessionKey: secret }, toolsAllowProvenance: { source: secret } };
+  const command = { kind: "command", argv: ["echo", secret] };
+  const turn = { kind: "agentTurn", message: secret };
+  const rows = [
+    exportRow(command),
+    exportRow({ ...command, toolsAllow: ["weather", "outlook_send"], toolsAllowIsDefault: true }, provenance),
+    exportRow({ ...turn, message: secret + " outlook_read outlook_search", toolsAllow: ["*"] }),
+    exportRow({ ...turn, toolsAllow: ["weather"], toolsAllowIsDefault: true }, provenance),
+    exportRow({ ...turn, toolsAllow: ["onedrive_list", "weather"], toolsAllowIsDefault: true },
+      { ...provenance, enabled: true }),
+    exportRow({ ...turn, toolsAllow: [] }),
+    exportRow({ ...command, argv: ["carapace-m365", "outlook-calendar-fetch"] }),
+  ];
+  const original = JSON.stringify(rows);
+  put("export", original);
+  const args = ["--config", "export"];
+  const output = run(2, ...args);
+  expect(output).toContain("Rows 7. Caps missing 2, universal 1, explicit 4, managed 3");
+  expect(output).toContain("Row 2 disabled, command, managed, explicit cap, embedded references 0, affected cap entries 1");
+  expect(output).toContain("Row 3 disabled, agentTurn, unmanaged, universal cap, embedded references 2, affected cap entries 0");
+  expect(output).toContain("Row 5 enabled, agentTurn, managed, explicit cap, embedded references 0, affected cap entries 1");
+  expect(output).toContain("Row 7 disabled, command, unmanaged, missing cap, embedded references 1");
+  expect(output).not.toMatch(/Row (1|4|6) |Plan ID|Clean|weather|outlook_|onedrive_|echo/);
+  expect(run(2, ...args, "--check")).toBe(output);
+  expect(run(2, ...args, "--apply", "0".repeat(64))).toBe(output);
+  expect(read("export")).toBe(original);
+  expect(readdirSync(root)).toEqual(["export"]);
+});
+
+it("accepts an unaffected re-export for inspection only and keeps each independent cap equivalent", () => {
+  const other = "outlook_work_calendar_fetch";
+  const turn = { kind: "agentTurn", message: "Use **m365_mail_read** with " + other };
+  const caps = [undefined, [], ["*"], ["outlook_read", other], ["weather"]];
+  const rows = caps.map((cap, index) => exportRow({
+    ...turn, toolsAllow: cap?.map(translated), ...(index === 3 ? { toolsAllowIsDefault: true } : {}),
+  }, { enabled: index === 3, ...(index === 3 ? { scheduledToolPolicy: { ownerSessionKey: secret } } : {}) }));
+  put("inventory", JSON.stringify(otherNames));
+  const args = ["--config", "export", "--other-tools", "inventory"];
+  for (const data of [rows, { jobs: rows }, { rows }, { cron_jobs: rows, version: 1 }]) {
+    const original = JSON.stringify(data);
+    put("export", original);
+    run(2, "--config", "export", "--check");
+    expect(run(0, ...args, "--check")).toContain("Rows 5. Caps missing 1, universal 1, explicit 3, managed 1");
+    expect(run(2, ...args, "--apply", "f".repeat(64))).toContain("read-only");
+    expect(read("export")).toBe(original);
+  }
+  for (const [index, row] of rows.entries()) {
+    const job = JSON.parse(row.job_json);
+    expect(job.enabled).toBe(index === 3);
+    expect(effective(allNew, [], job.payload.toolsAllow)).toEqual(effective(allOld, [], caps[index]).map(translated));
+  }
+  expect(readdirSync(root).sort()).toEqual(["export", "inventory"]);
+});
+
+it("prevents a mixed batch from altering any file and supports a separate, reversible consumer migration", () => {
+  const job = exportRow({ kind: "agentTurn", message: secret, toolsAllow: ["weather"] });
+  const original = JSON.stringify(job);
+  put("export", original);
+  const prompt = "Use outlook_read and outlook_work_calendar_fetch";
+  put("prompt", prompt);
+  put("tools", JSON.stringify(otherNames));
+  const args = ["--text", "prompt", "--other-tools", "tools"];
+  const id = planId(run(0, ...args));
+  run(2, ...args, "--config", "export", "--apply", id);
+  expect(read("prompt")).toBe(prompt);
+  expect(readdirSync(root).sort()).toEqual(["export", "prompt", "tools"]);
+  run(0, ...args, "--apply", id);
+  expect(read("prompt")).toBe("Use m365_mail_read and outlook_work_calendar_fetch");
+  run(0, ...args, "--rollback", id);
+  expect(read("prompt")).toBe(prompt);
+  expect(read("export")).toBe(original);
+});
+
+it.each([
+  '{"job_json":null}', '{"job_json":"not json"}', '{"job_json":{}}', '{"job_json":"[]"}',
+  JSON.stringify({ job_json: JSON.stringify({ payload: { kind: "unknown" } }) }),
+  JSON.stringify({ job_json: '{"payload":{"kind":"agentTurn","message":"outlook_read","mess\\u0061ge":"safe"}}' }),
+  '{"job_json":"{}","job\\u005fjson":"{}"}',
+  '{"state_json":"{}","payload":{"message":"outlook_read"}}',
+  JSON.stringify({ job_json: JSON.stringify({ job_json: "{}", payload: { kind: "heartbeat" } }) }),
+  JSON.stringify({ ...exportRow({ kind: "heartbeat" }), enabled: true }),
+  JSON.stringify({ ...exportRow({ kind: "heartbeat" }), tools: { deny: ["outlook_send"] } }),
+  JSON.stringify({ rows: [exportRow({ kind: "heartbeat" })], jobs: [] }),
+  JSON.stringify([exportRow({ kind: "heartbeat" }), { payload: { kind: "heartbeat" } }]),
+  ...[["m365_*"], ["*_send"], ["outlook_*"], ["*", "weather"], ["outlook_unknown"], [42], "weather"].map(
+    toolsAllow => JSON.stringify(exportRow({ kind: "agentTurn", message: secret, toolsAllow }))),
+])("refuses ambiguous encoded data or policy %# without mutation", source => {
+  put("export", source);
+  put("inventory", JSON.stringify(otherNames));
+  const args = ["--config", "export", "--other-tools", "inventory"];
+  expect(run(2, ...args, "--check")).not.toContain("Clean");
+  run(2, ...args, "--apply", "a".repeat(64));
+  expect(read("export")).toBe(source);
+  expect(readdirSync(root).sort()).toEqual(["export", "inventory"]);
+});
+
+it("rejects inventory bypasses, disguised exports, unmanaged edits to provenance and mixed scripts", () => {
+  put("policy", '{"tools":{"allow":["outlook_*"]}}');
+  for (const names of [["outlook_*"], ["outlook_read"], ["m365_mail_read"], ["outlook-read"], ["weather", "weather"]]) {
+    put("inventory", JSON.stringify(names));
+    run(2, "--config", "policy", "--other-tools", "inventory");
+  }
+  put("inventory", JSON.stringify(otherNames));
+  for (const [kind, value] of [
+    ["text", "Use outlook_*"],
+    ["text", "*outlook_work_calendar_fetch*"],
+    ["text", "Use *_send"],
+    ["config", JSON.stringify(exportRow({ kind: "agentTurn", message: "Use *outlook_work_calendar_fetch" }))],
+    ["config", JSON.stringify({ payload: { kind: "command", argv: ["carapace-m365", "outlook-read"] } })],
+    ["text", JSON.stringify(exportRow({ kind: "agentTurn", message: "Use outlook_read" }))],
+    ["script", "carapace-m365 outlook-read\nrun_other_code"],
+    ["script", "carapace-m365 outlook-read | other"],
+    ["script", "carapace-m365 outlook-read\necho outlook_work_calendar_fetch"],
+    ["config", JSON.stringify({ scheduledToolPolicy: { toolName: "outlook_read" } })],
+    ["config", JSON.stringify({ payload: { kind: "agentTurn", message: "outlook_read" }, runtimeAuthority: {} })],
+  ]) {
+    put("input", value);
+    run(2, "--" + kind, "input", "--other-tools", "inventory", "--check");
+    expect(read("input")).toBe(value);
+  }
+});

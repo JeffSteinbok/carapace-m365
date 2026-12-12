@@ -130,6 +130,11 @@ function main({ root, files, mode, id, inventory: list }) {
       seen.add(input.inode);
       const before = rollback ? read(join(backup, String(index)), true).text : input.text;
       const { after, log } = rewrite(kind, before, names);
+      if (log.audit) {
+        console.log("File " + (index + 1), log.audit);
+        requireSafe(mode === "preview" || mode === "check", "job_json exports are read-only");
+        requireSafe(files.length === 1, "audit each job_json export separately from writable files");
+      }
       if (after !== before) {
         requireSafe(rewrite(kind, after, names).after === after, "conversion is not stable");
         console.log("File " + (index + 1), describe(log),

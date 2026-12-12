@@ -36,7 +36,7 @@ node migration/migrate.mjs --root "$STAGING" \
 ```
 
 - `--config` accepts strict JSON. Use the OpenClaw config, M365 plugin
-  config or broker account file, tool policy or cron export. Supported
+  config or broker account file, tool policy or plain cron definitions. Supported
   fields include M365 `features`, account feature lists, `env.vars.M365_FEATURES`,
   tool `allow`, `alsoAllow`, `deny`, explicit tool names, prompts and cron
   payload messages. Supply each referenced file separately.
@@ -44,6 +44,7 @@ node migration/migrate.mjs --root "$STAGING" \
   `payload.toolsAllow`. An empty cap denies every tool. Preserve missing caps
   and universal `*` unchanged. Stop for managed defaults, triggers, pinned
   authority or unsupported layouts. Never edit scheduler provenance.
+  Audit encoded scheduler exports separately as described below.
 - The [local transfer controls](../../README.md#local-file-transfers) are
   separate and default off. Never enable report paths or create approvals
   during a rename. If moving from pre-1.7.1, flag jobs using legacy paths,
@@ -56,19 +57,62 @@ node migration/migrate.mjs --root "$STAGING" \
 - For a wildcard matching old tools, require a complete, reviewed
   `--other-tools` JSON array of lowercase tool names from **all other**
   plugins and local wrappers in the affected environment. Use `[]` only
-  if none exist. Supply it also for unrelated names sharing old prefixes.
+  if none exist. Include unrelated names sharing old prefixes. For example,
+  `outlook_work_calendar_fetch` can belong to an independent integration.
+  Confirm its registration independently, preserve its exact name, plugin
+  and CLI, and include that literal in the inventory. Never add an alias,
+  prefix or wildcard to suppress a warning. If the inventory is incomplete,
+  stop. Inventory entries never exempt mixed scripts or ambiguous prose.
   The checker expands each matching glob to exact names including other
   matches, separately at its original allow or deny location. Universal
   `*` stays unchanged. Do not replace an old prefix with `m365_*`.
   Verify the inventory and compare effective sets per agent, provider,
-  sender, account and cron job, including inherited rules. Stop if either side differs after
-  translating names, a new name collides, or the inventory is uncertain.
+  sender, account and cron job, including inherited rules. Stop if either
+  side differs after translating names, a new name collides, or the
+  inventory is uncertain.
 - Stop for human review on mixed versions, unrecognized or computed
   references, overlapping 2.0 globs, JSON5, templates, custom matchers,
   CLI abbreviations or unsupported fields. Never guess. For example,
   `onedrive-read` means `Files.Read` in a feature list and
   `m365-files-read` as a CLI command. Check unsupported contexts manually
   within scope. A clean checker result covers only supported inputs.
+
+## Read-only scheduler audit
+
+Check one private, staged JSON export at a time. A row contains a JSON
+string in `job_json`. Use a single row, a row array, or a `rows`, `jobs` or
+`cron_jobs` array with scalar metadata. Include disabled jobs. Never pass
+a database, grant records or an export as text, a script or an apply target.
+
+```sh
+node migration/migrate.mjs --root "$STAGING" --config cron-export.json --other-tools other.json --check
+```
+
+The audit reports one-based row numbers, enabled state, payload kind,
+reference counts and affected cap counts for flagged rows. It counts missing,
+universal and explicit caps, with a separate count for managed jobs. Managed
+markers can overlap those categories. Affected, ambiguous or malformed rows
+return 2 and block the migration. The checker never issues an apply plan for
+an encoded export. Exit 0 confirms only that the inspected definitions have
+no flagged references. It cannot verify live grants or external scripts.
+
+For affected jobs, pause the cutover. Keep the original scheduler recovery
+point and compare effective restrictions with the owner. With separate live
+approval, use the installed scheduler’s authenticated automation editor
+(`openclaw automations edit` on supported versions) for messages and explicit
+tool lists. Have the authorized creator regenerate or reauthorize managed
+caps through the scheduler from the same authorized source. For details see
+[OpenClaw automation payloads](https://github.com/openclaw/openclaw/blob/bf6ed0e1466cb0e15a2c9f9f29aade357f2baef6/docs/automation/cron-jobs/payloads.md).
+Never hand-edit database rows, defaults, grant snapshots, signatures or
+provenance. Never clear a cap or replace a finite list with `*`.
+
+Re-export and audit again. Verify each job’s enabled state, schedule, owner,
+route, message or command, unchanged independent tools and effective
+permissions after one-to-one translation. Keep disabled jobs disabled.
+If equivalent regeneration or recovery is unavailable, keep the rollout
+on hold. On rollback use the scheduler’s approved recovery process alongside
+the matching plugin, broker and consumer versions. Re-export and compare
+against the original baseline before resuming work.
 
 ## Approval and recovery
 

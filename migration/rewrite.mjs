@@ -1,5 +1,6 @@
 // Pure, offline transformations. Never return consumer text in diagnostics.
 import mapping from "./v2.json" with { type: "json" };
+import { auditExport, isManaged, jsonToken, managedKey, parseDocument } from "./cron-export.mjs";
 
 const tools = new Map(Object.entries(mapping.tools));
 const targets = new Set(tools.values());
@@ -17,7 +18,9 @@ export function inventory(source) {
   const names = JSON.parse(source);
   requireSafe(Array.isArray(names) && names.every(name =>
     typeof name === "string" && /^[a-z0-9_.:-]+$/.test(name) &&
-    !tools.has(name) && !targets.has(name)), "invalid or colliding tool inventory");
+    !tools.has(name.replaceAll("-", "_")) && !targets.has(name.replaceAll("-", "_")) &&
+    !features.has(name) && !name.endsWith("_")) && new Set(names).size === names.length,
+    "invalid or colliding tool inventory");
   return new Set(names);
 }
 
@@ -105,14 +108,13 @@ function commandsInLine(line, log) {
 const legacyFeature = /(?<![\w-])(?:mail-(?:read|write|send)|(?:inbox-rules|calendar|tasks|onedrive)-(?:read|write))(?![\w-])/gi;
 function script(source, log) {
   return source.split(/(?<=\n)/).map(line => {
-    if (/^\s*#/.test(line)) return line;
-    if (/\bcarapace-m365\b|--features\b|\bM365_FEATURES=/.test(line)) {
-      requireSafe(/^\s*(?:carapace-m365\s+[\w-]+|(?:export\s+)?M365_FEATURES=|(?:npm run login --|node scripts\/login\.mjs)\s+)/.test(line) &&
-        !/[;&|]|\$\(|\\\r?\n?$/.test(line), "unsupported command context");
-      if (line.includes("--features")) {
-        requireSafe(/^\s*(?:npm run login --|node scripts\/login\.mjs)\s+/.test(line) &&
-          /--features\s+["']?[\w.,-]+/.test(line), "unsupported login feature list");
-      }
+    if (/^\s*(?:#|$)/.test(line)) return line;
+    if (/^\s*(?:export\s+)?M365_FEATURES=/.test(line)) return environment(line, log);
+    const login = /^\s*(?:npm run login --|node scripts\/login\.mjs)\s+/.test(line);
+    requireSafe((login || /^\s*carapace-m365[ \t]+[\w-]+(?:\s|$)/.test(line)) &&
+      !/[;&|`<>$*?\\]/.test(line), "mixed or dynamic scripts need manual review");
+    if (line.includes("--features")) {
+      requireSafe(login && /--features\s+["']?[\w.,-]+/.test(line), "unsupported login feature list");
     }
     const result = commandsInLine(line, log);
     requireSafe(!/(?:outlook|onedrive)[_-]|m365_\*|\bM365_FEATURES=(?!["']?[A-Za-z]+\.)/i.test(result) &&
@@ -124,6 +126,7 @@ function script(source, log) {
 function prose(source, others, log) {
   // Free text is limited to explicitly selected, non-secret instructions.
   // Recognize entire tokens only. Policy expressions require JSON context.
+  requireSafe(!ambiguousGlob(source), "ambiguous wildcard in text");
   const normalized = commandsInLine(source, log);
   function rename(token) {
     if (others?.has(token) || targets.has(token) || /^M365_[A-Z0-9_]+$/.test(token)) return token;
@@ -140,7 +143,7 @@ function prose(source, others, log) {
   }
   const result = normalized.replace(/(?<![\w*-])(\**)((?:outlook|onedrive|m365)[_-][\w-]*)(\**)(?![\w*-])/gi,
     (_, left, token, right) => {
-      requireSafe(left === right && left.length <= 2, "ambiguous wildcard in text");
+      requireSafe(left === right && (left.length === 0 || left.length === 2), "ambiguous wildcard in text");
       return left + rename(token) + right;
     });
   return result.replace(legacyFeature, token => featureList(token, log));
@@ -173,9 +176,7 @@ function checkCronCap(document, parent) {
     (jobPath.length === 2 && jobPath[0] === "jobs" && typeof jobPath[1] === "number")),
   "unrecognized cron tool cap location");
   const job = jobPath.reduce((current, key) => current[key], document);
-  requireSafe(job.payload.kind === "agentTurn" &&
-    !Object.hasOwn(job.payload, "toolsAllowIsDefault") &&
-    !Object.keys(job).some(key => /^(?:runtimeAuthority|scheduledToolPolicy|toolsAllow|trigger)/.test(key)),
+  requireSafe(job.payload.kind === "agentTurn" && !isManaged(job) && !Object.hasOwn(job, "toolsAllow"),
   "managed or unsupported cron tool cap");
 }
 
@@ -190,6 +191,15 @@ function role(path, document) {
       parent.at(-1) === "tools" || ["byProvider", "toolsBySender"].includes(parent.at(-2)))) return "policy";
   if (["byProvider", "toolsBySender", "accounts"].includes(parent.at(-1))) return;
   if (key === "M365_FEATURES" && (!parent.length || parent[0] === "env")) return "features";
+  if (typeof key === "string" && (managedKey.test(key) || key === "toolsAllowIsDefault")) {
+    throw new Review("managed scheduler metadata requires review");
+  }
+  if (key === "payload") {
+    const job = parent.reduce((current, part) => current[part], document);
+    if (job.payload && typeof job.payload === "object") {
+      requireSafe(!isManaged(job), "managed job requires scheduler review");
+    }
+  }
   if (key === "toolsAllow") {
     checkCronCap(document, parent);
     return "policy";
@@ -202,13 +212,59 @@ function role(path, document) {
   if (["tool", "toolName"].includes(key)) return "tool";
 }
 
-// JSON.parse validates syntax. Walk the tokens in source order to reject
-// duplicate keys and splice only selected string literals without reserializing
-// numbers, secret references, whitespace or unrelated object fields.
-const jsonToken = /"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g;
+// Leading globs can match old or new names without spelling either prefix.
+// Leave Markdown bold around a single exact name to the prose parser.
+function ambiguousGlob(value) {
+  return (value.match(/[\w*-]+/g) ?? []).some(token => {
+    if (!token.includes("*") || !token.includes("_") || /^\*\*[\w-]+\*\*$/.test(token)) return false;
+    const pattern = token.toLowerCase();
+    return /(?:outlook|onedrive|m365)_/.test(pattern) ||
+      [...tools.keys(), ...targets].some(name => matches(pattern, name));
+  });
+}
+
+// Audit all string fields, including argv, scripts, prompts and nested
+// authority metadata. Inventory exemptions are exact and never cover globs.
+function embeddedReferences(value, others) {
+  if (ambiguousGlob(value)) return 1;
+  const tokens = value.match(/(?:outlook|onedrive|m365)[_-][\w-]*|(?:mail-(?:read|write|send)|(?:inbox-rules|calendar|tasks)-(?:read|write))\b/gi) ?? [];
+  return tokens.filter(token => {
+    if (/^M365_[A-Z0-9_]+$/.test(token)) return false;
+    const name = token.toLowerCase();
+    return !others?.has(name) && !targets.has(name.replaceAll("-", "_"));
+  }).length;
+}
+
+function affectedCap(entry, others) {
+  const pattern = entry.trim().toLowerCase();
+  if (pattern === "*" || others?.has(pattern) || targets.has(pattern)) return false;
+  if (!/^[a-z0-9_.:*-]+$/.test(pattern) || /^(outlook|onedrive|m365)[_-]/.test(pattern)) return true;
+  return [...tools.keys(), ...targets].some(name => matches(pattern, name));
+}
+
+// Walk in source order and splice only selected string literals without
+// reserializing numbers, secret references, whitespace or unrelated fields.
 function config(source, others, log) {
-  const document = JSON.parse(source);
-  const tokens = source.match(jsonToken);
+  let parsed;
+  try {
+    parsed = parseDocument(source);
+  } catch {
+    throw new Review("malformed JSON, duplicate key or unsupported scheduler record");
+  }
+  const { document, tokens, records } = parsed;
+  requireSafe(document && typeof document === "object", "expected a JSON object or array");
+  if (records) {
+    let audit;
+    try {
+      audit = auditExport(parsed, value => embeddedReferences(value, others), entry => affectedCap(entry, others));
+    } catch {
+      throw new Review("malformed or ambiguous job_json export");
+    }
+    requireSafe(!audit.issues.length, [audit.summary, ...audit.issues,
+      "Use scheduler regeneration or reauthorization and re-export. No job records can be rewritten."].join("\n"));
+    log.audit = audit.summary;
+    return source;
+  }
   let i = 0;
   function walk(path) {
     const at = i++;
@@ -216,11 +272,8 @@ function config(source, others, log) {
     const kind = role(path, document);
     if (token === "{") {
       requireSafe(!kind, "unsupported object in migration field");
-      const keys = new Set();
       while (tokens[i] !== "}") {
         const key = JSON.parse(tokens[i++]);
-        requireSafe(!keys.has(key), "duplicate JSON key");
-        keys.add(key);
         i++; // colon
         walk([...path, key]);
         if (tokens[i] === ",") i++;
@@ -257,6 +310,9 @@ function config(source, others, log) {
     } else if (token.startsWith('"')) {
       const value = JSON.parse(token);
       // Unrecognized policy shapes must not silently retain a stale deny.
+      if (path.includes("payload") && !opaque(path)) {
+        requireSafe(!embeddedReferences(value, others), "unhandled scheduler reference");
+      }
       const policyPath = path.some(key => typeof key === "string" &&
         /^(?:tools?|toolsBySender|byProvider|allow|deny|alsoAllow|allowedTools|deniedTools|toolsAllow|toolsDeny)$/i.test(key));
       if (policyPath && !opaque(path)) {
@@ -273,6 +329,8 @@ function config(source, others, log) {
 
 export function rewrite(kind, source, others) {
   const log = { moves: new Set(), expansions: 0, retained: 0, newPolicy: false };
+  requireSafe(kind === "config" || !/(?:job_json|toolsAllow(?:IsDefault|Provenance|ExecTarget)|scheduledToolPolicy|runtimeAuthority)|^\s*(?:\{|\[\s*\{)/i.test(source),
+    "use --config for structured inputs and scheduler exports");
   const after = kind === "config" ? config(source, others, log) :
     kind === "env" ? environment(source, log) :
     kind === "script" ? script(source, log) : prose(source, others, log);

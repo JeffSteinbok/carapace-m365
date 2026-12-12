@@ -87,6 +87,35 @@ and OneDrive tools are not registered unless `onedrive-read` or
 npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file ./m365-refresh-token.private
 ```
 
+### Rotate an existing mailbox
+
+Stop the broker and other writers first. Use absolute paths to existing,
+owner-only (0600) regular files on POSIX. Repeat `--env-file` for each copy.
+Use your original client, tenant and features including mail read access.
+
+```sh
+npm run login -- --features mail-read --expected-mailbox user@example.org \
+  --env-file "$HOME/.config/mail.env" --env-file "$HOME/.config/service.env" \
+  --webhook-state "$HOME/.config/webhook.json"
+```
+
+Sign in as the expected mailbox. Login checks the granted scopes, available
+identity claims and the To recipients of the latest 25 inbox messages. Shared
+recipients or forwarding can make this check ambiguous. Use a dedicated inbox.
+No subscription is needed. The env seeds must agree. The broker state can have
+a newer token. Shell exports require single quotes. Login snapshots all files
+before sign-in, checks again before each atomic rename and restores earlier
+writes on failure. The locks coordinate other logins only. Keep external writers
+stopped until completion since multiple files cannot be renamed as one unit.
+
+Login reports a private backup directory next to the state file. Before restart,
+use `npm run login -- --rollback /absolute/backup-directory` to undo a complete
+or interrupted update. Rollback refuses later edits. Protect and remove backups
+when no longer needed. Restart the broker and check subscription renewal.
+Revoked consent cannot be restored from a file backup.
+
+### Feature selection
+
 Keep the client, tenant, and token-file flags from the command above. The snippets below show feature and scope options:
 
 ```powershell

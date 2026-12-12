@@ -9,8 +9,8 @@ access requires `Files.ReadWrite`. Interactive login adds `offline_access` and
 features in the broker and plugin configuration.
 
 Use the login script's `--token-file` argument to save the initial refresh token
-to a new private file. Browser login without that option prints the token to
-the terminal. Keep token files, terminal output, and service credentials out of
+to a new private file. For rotation, use the verified in-place update described in
+the README. Login requires a file destination and never prints the refresh token. Keep token files, terminal output, and service credentials out of
 version control. The broker persists rotated refresh tokens in its state file,
 one file per configured account. Direct mode keeps its token in
 `~/.openclaw/state/m365-direct-token.json` by default and supports a single

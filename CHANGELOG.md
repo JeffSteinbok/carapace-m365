@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0
+
+- Rotate credentials in private env and webhook state files with inbox checks, backups and rollback. Login now requires an output destination.
+
 ## 1.5.7
 
 - Retry failed webhook deliveries up to three times and record a notification as processed before starting delivery.

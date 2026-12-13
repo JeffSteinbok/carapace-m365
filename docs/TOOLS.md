@@ -7,7 +7,8 @@ The generated CLI uses these names with hyphens in place of underscores.
 - Mail: `m365_mail_list_inbox`, `m365_mail_search`, `m365_mail_read`,
   `m365_mail_save_attachments`, `m365_mail_send`, `m365_mail_reply`,
   `m365_mail_forward`, `m365_mail_move`, `m365_mail_flag`,
-  `m365_mail_save_draft`, `m365_mail_mark`, `m365_mail_label`,
+  `m365_mail_save_draft`, `m365_mail_save_reply_draft`, `m365_mail_save_reply_all_draft`,
+  `m365_mail_mark`, `m365_mail_label`,
   `m365_mail_delete`, `m365_mail_manage_folders`, `m365_mail_search_store`
 - Calendar: `m365_calendars_fetch`, `m365_calendars_create_event`,
   `m365_calendars_update_event`, `m365_calendars_delete_event`, `m365_calendars_create_meeting`,
@@ -25,6 +26,31 @@ the calendar ID, are compared case-sensitively after URL decoding. Graph's
 OData string-key form and the corresponding slash-separated path are equivalent.
 `m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
+
+### Threaded reply drafts
+
+Use `m365_mail_save_reply_draft` to reply to the sender or
+`m365_mail_save_reply_all_draft` to reply to all. Both require only `Mail.ReadWrite`.
+Graph sets the recipients and threading through [createReply](https://learn.microsoft.com/graph/api/message-createreply)
+or [createReplyAll](https://learn.microsoft.com/graph/api/message-createreplyall).
+The tools insert the reply above the quoted thread and leave it unsent in Outlook Drafts.
+
+Pass the original Graph `message_id` and a nonempty `body`. Set `content_type` to
+`text` (default) or `html` for an HTML fragment. An optional per-call `signature`
+uses the same format and appears between the reply and the quoted thread.
+
+```json
+{
+  "message_id": "AAMkExample=",
+  "content_type": "html",
+  "body": "<p>Thursday works for me.</p>",
+  "signature": "Sam"
+}
+```
+
+Success returns `ok: true`, `draft_id`, `conversation_id` and `is_draft: true`.
+If Graph creates a draft but the body update fails, inspect the returned
+`draft_id` in Outlook before retrying to avoid duplicates.
 
 ## Outlook Inbox rules
 

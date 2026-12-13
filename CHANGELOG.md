@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (2026-12-13)
+
+- Add `m365_mail_save_reply_draft` and `m365_mail_save_reply_all_draft` for unsent threaded replies with text or HTML, an optional per-message signature and the quoted conversation. Both use `Mail.ReadWrite` alone.
+
 ## 2.0.0 (2026-12-12)
 
 - Rename all 43 tools under `m365_` and use Graph spelling for all 11 feature selectors. Previous names no longer work.

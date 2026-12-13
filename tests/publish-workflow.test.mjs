@@ -58,15 +58,22 @@ function run(job, env = {}) {
       [[ "$(cat "$3")" == "npm bytes" ]] || exit 2
       return "$SUBMIT_STATUS"
     }
-    sleep() { :; }
+    sleep() { echo "sleep $1" >&2; SECONDS=0; }
     curl() {
       local out url
       while [[ $# -gt 0 ]]; do
         case "$1" in -o) shift; out="$1";; https:*) url="$1";; esac
         shift
       done
-      if [[ "$url" == *"registry.npmjs.org/"* && "\${url##*=}" -lt "$NPM_VISIBLE_AFTER" ]]; then
-        return 22
+      if [[ "$url" == *"registry.npmjs.org/"* ]]; then
+        echo "read $url" >&2
+        local visible="$NPM_VISIBLE_AFTER"
+        if [[ "$url" == *"/attestations/"* ]]; then visible="$ATTEST_VISIBLE_AFTER"; fi
+        if [[ "\${url##*=}" -lt "$visible" ]]; then
+          echo "$NPM_STATUS"
+          return 0
+        fi
+        echo 200
       fi
       case "$url" in
         *"/attestations/"*) echo "$ATTESTATIONS" > "$out" ;;
@@ -93,6 +100,7 @@ function run(job, env = {}) {
         RELEASE_TAG: tag, RELEASE_TAG_PATTERN: workflow.match(/RELEASE_TAG_PATTERN: '(.+)'/)[1],
         GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1", COMMIT: sha, BASE: sha, DRAFT: "false",
         SIGNATURE_STATUS: "0", SUBMIT_STATUS: "0", DISPATCH_STATUS: "0",
+        NPM_STATUS: "404", ATTEST_VISIBLE_AFTER: "1",
         NPM_VISIBLE_AFTER: "2", NPM_BYTES: "npm bytes", PUBLIC_BYTES: "npm bytes", ARTIFACT: JSON.stringify(artifact),
         VISIBLE_AFTER: "2", STATUS: "404", MISSING: "Version not found",
         ATTESTATIONS: JSON.stringify({ attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle }] }),
@@ -150,6 +158,27 @@ describe("release dispatch", () => {
 });
 
 describe("ClawHub verification and retries", () => {
+  it("retries only missing attestations on a ClawHub rerun", () => {
+    const { status, log } = run(clawhub, {
+      GITHUB_RUN_ATTEMPT: "2", NPM_VISIBLE_AFTER: "1", ATTEST_VISIBLE_AFTER: "9",
+    });
+    expect(status, log).toBe(0);
+    expect(log.match(/tgz\?run=123&attempt=2/g)).toHaveLength(1);
+    expect(log.match(/\/attestations\/.*attempt=2&read=/g)).toHaveLength(9);
+    expect(log).toContain("sigstore verify");
+    expect(log).not.toContain("npm publish");
+    expect(log.match(/clawhub package publish/g)).toHaveLength(1);
+  });
+
+  it.each([["404", 13], ["403", 1]])("bounds npm reads on HTTP %s", (NPM_STATUS, reads) => {
+    const { status, log } = run(clawhub, { NPM_STATUS, NPM_VISIBLE_AFTER: "99" });
+    expect(status).toBe(1);
+    expect(log.match(/tgz\?run=/g)).toHaveLength(reads);
+    const waits = [...log.matchAll(/sleep (\d+)/g)].map(m => Number(m[1]));
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(NPM_STATUS === "404" ? 600 : 0);
+    expect(log).not.toContain("clawhub package publish");
+  });
+
   it.each(["0", "1"])("submits once even on ambiguous exit %s and waits for public bytes", (SUBMIT_STATUS) => {
     const { status, log } = run(clawhub, { SUBMIT_STATUS, EXPECTED_SHA: sha });
     expect(status, log).toBe(0);
@@ -171,7 +200,7 @@ describe("ClawHub verification and retries", () => {
   it.each([
     { DRAFT: "true" }, { GITHUB_REF: "refs/heads/main" }, { COMMIT: "b".repeat(40) },
     { EXPECTED_SHA: "b".repeat(40) }, { BASE: "b".repeat(40) },
-    { NPM_VISIBLE_AFTER: "8" }, { SIGNATURE_STATUS: "1" }, { ATTESTATIONS: "{}" }, { NPM_BYTES: "tampered" },
+    { SIGNATURE_STATUS: "1" }, { ATTESTATIONS: "{}" }, { NPM_BYTES: "tampered" },
     { GITHUB_SHA: "b".repeat(40), COMMIT: "b".repeat(40), BASE: "b".repeat(40) },
     { STATUS: "503" }, { MISSING: "Package not found" },
     { VISIBLE_AFTER: "0", ARTIFACT: JSON.stringify({ ...artifact, version: "1.6.0" }) },

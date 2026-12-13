@@ -77,7 +77,14 @@ jobs:
         run: |
           commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)"
           test "$commit" = "$GITHUB_SHA"
-          npm publish --access public --provenance --tag "$CHANNEL"
+          version="${RELEASE_TAG#v}"
+          if result="$(npm view "carapace-m365@$version" version --json)"; then
+            jq -e --arg version "$version" '. == $version' <<< "$result" >/dev/null
+            echo "carapace-m365@$version is already on npm. Skipping publication."
+          else
+            jq -e '.error.code == "E404"' <<< "$result" >/dev/null || exit 1
+            npm publish --access public --provenance --tag "$CHANNEL"
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   # Only this job can dispatch. No checkout, package code or OIDC here.

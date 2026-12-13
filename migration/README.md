@@ -6,6 +6,41 @@ directory. Use the local [name map](./v2.json) and
 [checker](./migrate.mjs) from the same commit. No installation,
 login, network or published 2.0 dependency is needed for the checker.
 
+## Upgrading from 1.7 to 2.0
+
+**Breaking change.** All 43 tools now use `m365_<resource>_<action>`. The 11
+feature inputs use Graph spelling. There are no aliases. Change the plugin,
+broker, policies, prompts and scheduled jobs together. Keep each account's
+existing capabilities and grants. Check each scheduled message and its
+`payload.toolsAllow` together. When upgrading from before 1.7.1, also review
+[local file transfers](../README.md#local-file-transfers). The rename never enables
+local transfers or grants permission to attach published reports.
+
+Open this checkout in VS Code, select **M365 migration** in the Agent picker
+and ask “Preview the 1.7 to 2.0 migration for the files I list. Do not apply.”
+For another assistant, point it at the
+[local agent](../.github/agents/m365-migrate.agent.md) and ask it to follow the
+same instructions. The [2.0.0 agent permalink](https://github.com/JeffSteinbok/carapace-m365/blob/v2.0.0/.github/agents/m365-migrate.agent.md)
+is for use after release. Until then, use the reviewed checkout and the
+[local mapping](./v2.json). No published 2.0 package is required.
+
+For an offline preview from the checkout, run Node 24 against explicitly
+selected files in a private staging directory.
+
+```sh
+node migration/migrate.mjs --root "$STAGING" --config openclaw.json --env broker.env --text AGENTS.md
+```
+
+Run the [read-only scheduler audit](#read-only-scheduler-audit)
+separately for exports containing encoded `job_json` rows. Affected jobs
+require scheduler-supported updates and a fresh export. List independent
+tools with overlapping prefixes by exact name in a verified `--other-tools`
+inventory. Stop on mixed scripts or ambiguous wildcards.
+
+The [steps below](#scope-and-preview) cover supported inputs,
+wildcards, explicit approval, verification and rollback. Keep the reviewed
+commit, original artifacts and plan ID until you verify the full cutover.
+
 ## Scope and preview
 
 1. Obtain the approved staging root and ordered file list. Use a private,

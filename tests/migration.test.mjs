@@ -196,16 +196,18 @@ it("keeps per-provider and sender rules distinct and leaves local controls alone
 it("links the discoverable checkout agent and its local dependencies from the README", () => {
   const agentPath = ".github/agents/m365-migrate.agent.md";
   const agent = readFileSync(agentPath, "utf8");
-  const readme = readFileSync("README.md", "utf8");
+  expect(readFileSync("README.md", "utf8")).toContain("](migration/README.md#upgrading-from-17-to-20)");
+  const guide = readFileSync("migration/README.md", "utf8");
+  expect(guide).toContain("## Upgrading from 1.7 to 2.0");
   const rows = [...agent.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|$/gm)].map(match => match.slice(1));
   expect(rows).toEqual([...Object.entries(mapping.tools), ...Object.entries(mapping.features)]);
   expect(new Set(Object.values(mapping.tools)).size).toBe(43);
   expect(agent).toMatch(/^---\nname: M365 migration\ndescription: .+\n---/);
-  expect(readme).toContain("](" + agentPath + ")");
-  expect(readme).toContain("/blob/v2.0.0/" + agentPath);
+  expect(guide).toContain("](../" + agentPath + ")");
+  expect(guide).toContain("/blob/v2.0.0/" + agentPath);
   for (const path of ["migration/migrate.mjs", "migration/v2.json"]) {
     expect(agent).toContain("../../" + path);
-    expect(readme).toContain(path);
+    expect(guide).toContain(path.replace("migration/", ""));
     expect(statSync(path).isFile()).toBe(true);
   }
 });

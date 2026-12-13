@@ -7,40 +7,8 @@ through Microsoft Graph.
 
 The package is `carapace-m365` and the plugin ID is `m365`.
 
-## Upgrading from 1.7 to 2.0
-
-**Breaking change.** All 43 tools now use `m365_<resource>_<action>`. The 11
-feature inputs use Graph spelling. There are no aliases. Change the plugin,
-broker, policies, prompts and scheduled jobs together. Keep each account's
-existing capabilities and grants. Check each scheduled message and its
-`payload.toolsAllow` together. When upgrading from before 1.7.1, also review
-[local file transfers](#local-file-transfers). The rename never enables
-local transfers or grants permission to attach published reports.
-
-Open this checkout in VS Code, select **M365 migration** in the Agent picker
-and ask “Preview the 1.7 to 2.0 migration for the files I list. Do not apply.”
-For another assistant, point it at the
-[local agent](.github/agents/m365-migrate.agent.md) and ask it to follow the
-same instructions. The [2.0.0 agent permalink](https://github.com/JeffSteinbok/carapace-m365/blob/v2.0.0/.github/agents/m365-migrate.agent.md)
-is for use after release. Until then, use the reviewed checkout and the
-[local mapping](migration/v2.json). No published 2.0 package is required.
-
-For an offline preview from the checkout, run Node 24 against explicitly
-selected files in a private staging directory.
-
-```sh
-node migration/migrate.mjs --root "$STAGING" --config openclaw.json --env broker.env --text AGENTS.md
-```
-
-Run the [read-only scheduler audit](migration/README.md#read-only-scheduler-audit)
-separately for exports containing encoded `job_json` rows. Affected jobs
-require scheduler-supported updates and a fresh export. List independent
-tools with overlapping prefixes by exact name in a verified `--other-tools`
-inventory. Stop on mixed scripts or ambiguous wildcards.
-
-The [migration guide](migration/README.md) covers supported inputs,
-wildcards, explicit approval, verification and rollback. Keep the reviewed
-commit, original artifacts and plan ID until you verify the full cutover.
+> [!WARNING]
+> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/README.md#upgrading-from-17-to-20).
 
 ## Multiple accounts: one agent per family member
 
@@ -800,40 +768,6 @@ and [file content](https://learn.microsoft.com/en-us/graph/api/driveitem-get-con
   or renew it, avoiding notification gaps caused by delete-and-recreate.
 - Tokens and broker secrets are never written to logs.
 
-## Development
-
-```powershell
-npm install
-npm test
-npm run build
-```
-
-`npm test` covers the plugin, shared token manager, OneDrive tools, and token
-broker. `npm run build` builds the shared auth package, plugin/CLI/adapter, and
-standalone webhook service.
-
-### Deploying a local build to OpenClaw
-
-Install your local build as a packed, managed plugin instead of pointing
-`plugins.load.paths` at this checkout (which drags the dev `node_modules`
-into OpenClaw's update snapshots):
-
-```bash
-npm run deploy              # build → pack to out/m365.tgz → print install command
-npm run deploy -- --install # same, then run the install command
-```
-
-The install command is `openclaw plugins install npm-pack:<repo>/out/m365.tgz --force`.
-OpenClaw installs the pack into its managed plugin root along with the
-package's production `dependencies`. What goes in the pack is controlled by
-`"files"` in `package.json`; the deploy script lists the packed files and
-refuses to deploy if `src/`, `tests/` or `node_modules/` end up in it.
-
-The pack contains only the plugin (`dist/` with the shared auth package
-bundled in). The token broker/webhook service (`services/m365-webhook`) and
-`npm run login` are separate and keep running from this checkout; the
-plugin reaches the broker over HTTP via `tokenBrokerUrl`.
-
 ## Multiple broker accounts
 
 Set `M365_ACCOUNTS_PATH` for the webhook service to a JSON file with an
@@ -881,8 +815,4 @@ additional read-only mailbox called `shared` in the broker account file:
 Use `M365_SHARED_BROKER_SECRET` as the service account's `brokerSecretEnv`
 and list `shared-assistant` in its `allowedAgents` if its rules route to that agent.
 
-## Releasing
-
-Merge the version change in a PR, then run the **Release** workflow from
-`main`. It runs CI and creates a draft GitHub release pointing at that commit.
-Review the draft notes and publish the release to trigger **Publish package**.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for building, testing and releasing.

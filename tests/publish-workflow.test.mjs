@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const workflow = readFileSync(".github/workflows/publish.yml", "utf8");
+const publish = workflow.split("\n  dispatch-clawhub:")[0].split("        id: publish")[1];
 const dispatch = workflow.split("\n  dispatch-clawhub:")[1].split("\n  clawhub:")[0];
 const clawhub = workflow.split("\n  clawhub:")[1];
 const sha = "a".repeat(40);
@@ -22,6 +23,8 @@ const artifact = {
 // Execute the actual inline Bash with local doubles. No network, credentials or real sleeps.
 function run(job, env = {}) {
   const temp = mkdtempSync(join(tmpdir(), "publish-fixture-"));
+  const output = join(temp, "output");
+  writeFileSync(output, "");
   const script = job.split("        run: |\n")[1].replace(/^          /gm, "");
   const statement = {
     subject: [{ name: "pkg:npm/carapace-m365@1.7.0", digest: { sha512: digest("sha512") } }],
@@ -43,7 +46,12 @@ function run(job, env = {}) {
     }
     npm() {
       echo "npm $*" >&2
-      case "$1" in exec) return "$SIGNATURE_STATUS";; install) return 0;; *) return 2;; esac
+      case "$1" in
+        view) echo "$VIEW_RESULT"; return "$VIEW_STATUS" ;;
+        exec) return "$SIGNATURE_STATUS" ;;
+        install|publish) return 0 ;;
+        *) return 2 ;;
+      esac
     }
     clawhub() {
       echo "clawhub $*" >&2
@@ -80,7 +88,7 @@ function run(job, env = {}) {
     const result = spawnSync("bash", ["-e", "-c", fixtures + script], {
       cwd: temp, encoding: "utf8", timeout: 5000,
       env: {
-        PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: "/dev/null",
+        PATH: process.env.PATH, GITHUB_OUTPUT: output, RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: "/dev/null",
         GITHUB_REPOSITORY: repo, GITHUB_REF: ref, GITHUB_SHA: sha, PUBLISHED_SHA: sha,
         RELEASE_TAG: tag, RELEASE_TAG_PATTERN: workflow.match(/RELEASE_TAG_PATTERN: '(.+)'/)[1],
         GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1", COMMIT: sha, BASE: sha, DRAFT: "false",
@@ -92,11 +100,26 @@ function run(job, env = {}) {
       },
     });
     if (result.error) throw result.error;
-    return { status: result.status, log: result.stdout + result.stderr };
+    return { status: result.status, log: result.stdout + result.stderr + readFileSync(output, "utf8") };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
 }
+
+describe("npm publication", () => {
+  it.each([
+    ["0", '"1.7.0"', 0, false],
+    ["1", '{"error":{"code":"E404"}}', 0, true],
+    ["1", '{"error":{"code":"E503"}}', 1, false],
+    ["0", '"1.6.0"', 1, false],
+  ])("handles npm view returning %s and %s", (VIEW_STATUS, VIEW_RESULT, expected, submits) => {
+    const { status, log } = run(publish, { VIEW_STATUS, VIEW_RESULT, CHANNEL: "latest" });
+    expect(status, log).toBe(expected);
+    expect(log).toContain("npm view carapace-m365@1.7.0 version --json");
+    expect(log.includes("npm publish")).toBe(submits);
+    expect(log.includes(`commit=${sha}`)).toBe(expected === 0);
+  });
+});
 
 describe("release dispatch", () => {
   it("isolates Actions write and cannot recurse or republish npm", () => {

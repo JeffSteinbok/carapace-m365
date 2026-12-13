@@ -42,6 +42,7 @@ import {
   saveDraft,
   sendMessage,
   replyToMessage,
+  saveReplyDraft,
   forwardMessage,
   moveMessage,
   flagMessage,
@@ -307,6 +308,25 @@ const createBaseEntry = definePlugin({
         }
       },
     }),
+
+    ...([false, true] as const).map(replyAll => tool({
+      name: replyAll ? "m365_mail_save_reply_all_draft" : "m365_mail_save_reply_draft",
+      label: replyAll ? "Outlook Save Reply All Draft" : "Outlook Save Reply Draft",
+      description: `Save a threaded reply${replyAll ? " to all" : ""} in Outlook Drafts with the quoted conversation. Never sends.`,
+      parameters: Type.Object({
+        message_id: Type.String({ description: "Microsoft Graph ID of the original message." }),
+        body: Type.String({ description: "Reply text or HTML fragment, without the quoted conversation." }),
+        content_type: Type.Optional(Type.Union([Type.Literal("text"), Type.Literal("html")], { description: "Reply and signature format (default: text)." })),
+        signature: Type.Optional(Type.String({ description: "Optional signature before the quoted conversation." })),
+      }),
+      async execute(params, config) {
+        try {
+          return await saveReplyDraft(resolveConfig(config), params, replyAll);
+        } catch (e) {
+          return { error: (e as Error).message };
+        }
+      },
+    })),
 
     tool({
       name: "m365_mail_send",
@@ -1026,6 +1046,8 @@ export const TOOL_REQUIRED_FEATURE = {
   m365_mail_read: "Mail.Read",
   m365_mail_save_attachments: "Mail.Read",
   m365_mail_save_draft: "Mail.ReadWrite",
+  m365_mail_save_reply_draft: "Mail.ReadWrite",
+  m365_mail_save_reply_all_draft: "Mail.ReadWrite",
   m365_mail_send: "Mail.Send",
   m365_mail_reply: "Mail.Send",
   m365_mail_forward: "Mail.Send",

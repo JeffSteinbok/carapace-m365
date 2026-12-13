@@ -165,6 +165,8 @@ describe("plugin entry", () => {
       "m365_mail_reply",
       "m365_mail_save_attachments",
       "m365_mail_save_draft",
+      "m365_mail_save_reply_all_draft",
+      "m365_mail_save_reply_draft",
       "m365_mail_search",
       "m365_mail_search_store",
       "m365_mail_send",
@@ -205,6 +207,8 @@ describe("plugin entry", () => {
       "m365_mail_reply",
       "m365_mail_save_attachments",
       "m365_mail_save_draft",
+      "m365_mail_save_reply_all_draft",
+      "m365_mail_save_reply_draft",
       "m365_mail_search",
       "m365_mail_search_store",
       "m365_mail_send",
@@ -632,8 +636,78 @@ describe("m365_mail_send", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Mail: m365_mail_reply
+// Mail: threaded replies
 // ---------------------------------------------------------------------------
+
+describe("threaded reply drafts", () => {
+  const draft = { id: "draft/1=", conversationId: "conversation+1=", isDraft: true };
+  const params = { message_id: "original/1=", body: "A & B\n<thanks>", signature: "Me" };
+  const features = ["Mail.ReadWrite"];
+
+  it.each([
+    ["m365_mail_save_reply_draft", "createReply", undefined, "html", "<html><body dir='ltr'>Quote</body></html>",
+      "<html><body dir='ltr'>A &amp; B<br>&lt;thanks&gt;<br><br>Me<br><br>Quote</body></html>"],
+    ["m365_mail_save_reply_all_draft", "createReplyAll", "html", "text", "<quote> & more",
+      "<b>Hi</b><br><br>Me<br><br>&lt;quote&gt; &amp; more"],
+    ["m365_mail_save_reply_draft", "createReply", "text", "text", "Quote",
+      "A & B\n<thanks>\n\nMe\n\nQuote"],
+    ["m365_mail_save_reply_all_draft", "createReplyAll", "html", "html", "<div>Quote</div>",
+      "<b>Hi</b><br><br>Me<br><br><div>Quote</div>"],
+  ])("%s prepends %s content (%s) to a %s draft without sending", async (name, action, format, type, quote, expected) => {
+    const contentType = type === "html" || format === "html" ? "html" : "text";
+    const spy = mockHttpsSeq([TOKEN, 200],
+      [JSON.stringify({ ...draft, body: { contentType: type, content: quote } }), 201],
+      [JSON.stringify({ ...draft, body: { contentType, content: expected } }), 200]);
+    const { api } = await loadPlugin({ features });
+    const data = resultText(await api.tools[name!].execute("id", {
+      ...params, content_type: format, body: format === "html" ? "<b>Hi</b>" : params.body,
+    }));
+    expect(data).toMatchObject({ ok: true, draft_id: draft.id, conversation_id: draft.conversationId, is_draft: true });
+    const base = "https://graph.microsoft.com/v1.0/me/messages/";
+    expect(spy.mock.calls.slice(1).map(([url, opts]) => [opts.method, String(url)])).toEqual([
+      ["POST", base + "original%2F1%3D/" + action],
+      ["PATCH", base + "draft%2F1%3D"],
+    ]);
+    const req = spy.mock.results[2].value;
+    expect(JSON.parse(String(req.write.mock.calls[0][0]))).toEqual({ body: { contentType, content: expected } });
+  });
+
+  it.each([{ message_id: " " }, { body: "" }, { content_type: "markdown" }])("rejects invalid inputs before Graph", async invalid => {
+    const spy = mockHttpsSeq();
+    const { api } = await loadPlugin({ features });
+    expect(resultText(await api.tools.m365_mail_save_reply_draft.execute("id", { ...params, ...invalid })).error).toBeTruthy();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("stops if Graph cannot create the reply", async () => {
+    const error = { code: "ErrorItemNotFound", message: "Message not found" };
+    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ error }), 404]);
+    const { api } = await loadPlugin({ features });
+    const result = resultText(await api.tools.m365_mail_save_reply_draft.execute("id", params));
+    expect(result.error).toContain(error.code);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([draft, { ...draft, isDraft: false, body: { contentType: "text", content: "Original" } }])(
+    "does not overwrite an unverified draft or missing quote", async message => {
+      const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify(message), 201]);
+      const { api } = await loadPlugin({ features });
+      expect(resultText(await api.tools.m365_mail_save_reply_draft.execute("id", params)).error).toBeTruthy();
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+  it.each([[{ error: { code: "ErrorAccessDenied", message: "Denied" } }, 403], [{ ...draft, isDraft: false }, 200]] as const)(
+    "returns the draft ID if the update cannot be confirmed", async (response, status) => {
+      const spy = mockHttpsSeq([TOKEN, 200],
+        [JSON.stringify({ ...draft, body: { contentType: "text", content: "Quote" } }), 201],
+        [JSON.stringify(response), status]);
+      const { api } = await loadPlugin({ features });
+      const result = resultText(await api.tools.m365_mail_save_reply_all_draft.execute("id", params));
+      expect(result).toMatchObject({ error: expect.any(String), draft_id: draft.id });
+      expect(result.ok).toBeUndefined();
+      expect(spy).toHaveBeenCalledTimes(3);
+    });
+});
 
 describe("m365_mail_reply", () => {
   it("returns error when message_id missing", async () => {

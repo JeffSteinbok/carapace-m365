@@ -1252,6 +1252,70 @@ export const sendMessage = withAttachmentLimits<SendParams>(async (config, param
   return { ok: true, message: `✓ Sent to ${toList.join(", ")}: ${params.subject}${attNote}` };
 });
 
+interface GraphReplyDraft {
+  id?: string;
+  isDraft?: boolean;
+  conversationId?: string;
+  body?: { contentType?: string; content?: string };
+  error?: unknown;
+}
+
+function textToHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>");
+}
+
+function prependReply(reply: string, html: boolean, quote: string, quoteHtml: boolean) {
+  if (!html && !quoteHtml) return { contentType: "text", content: reply + "\n\n" + quote };
+
+  // Graph can return an entire HTML document. Keep its head and styles intact.
+  const prefix = (html ? reply : textToHtml(reply)) + "<br><br>";
+  const original = quoteHtml ? quote : textToHtml(quote);
+  const bodyTag = /<body\b[^>]*>/i;
+  const content = bodyTag.test(original)
+    ? original.replace(bodyTag, tag => tag + prefix)
+    : prefix + original;
+  return { contentType: "html", content };
+}
+
+export async function saveReplyDraft(
+  config: OutlookMailConfig,
+  params: { message_id: string; body: string; content_type?: "text" | "html"; signature?: string },
+  replyAll: boolean,
+): Promise<unknown> {
+  const id = params.message_id?.trim();
+  if (!id || id === "." || id === "..") return { error: "A valid message_id is required" };
+  if (!params.body?.trim()) return { error: "body is required" };
+  const format = params.content_type ?? "text";
+  if (format !== "text" && format !== "html") return { error: "content_type must be text or html" };
+  const html = format === "html";
+  const reply = params.signature ? params.body + (html ? "<br><br>" : "\n\n") + params.signature : params.body;
+
+  const token = await getGraphAccessToken(config, SCOPES.mailWrite);
+  const action = replyAll ? "createReplyAll" : "createReply";
+  const draft = await graphPost(token, `/me/messages/${encodeURIComponent(id)}/${action}`, {}) as GraphReplyDraft;
+  if (draft.error) return { error: String(draft.error) };
+  if (draft.isDraft !== true || !draft.id?.trim() || draft.id === "." || draft.id === ".." || draft.id === id) {
+    return { error: "Graph did not return a new reply draft. Check Outlook Drafts before retrying." };
+  }
+  const ids = { draft_id: draft.id, conversation_id: draft.conversationId };
+  const quote = draft.body?.content;
+  const type = draft.body?.contentType?.toLowerCase();
+  if (!quote?.trim() || (type !== "text" && type !== "html")) {
+    return { ...ids, error: "Graph returned no usable quoted body. The reply draft was left unchanged." };
+  }
+  const body = prependReply(reply, html, quote, type === "html");
+  try {
+    const updated = await graphPatch(token, `/me/messages/${encodeURIComponent(draft.id)}`, { body }) as GraphReplyDraft;
+    const conversationId = updated.conversationId ?? draft.conversationId;
+    if (!updated.error && updated.isDraft === true && updated.id === draft.id && conversationId?.trim()) {
+      return { ok: true, draft_id: updated.id, conversation_id: conversationId, is_draft: true, message: "Reply saved as an unsent draft." };
+    }
+  } catch {
+    // The draft already exists even if Graph disconnected during the update.
+  }
+  return { ...ids, error: "Could not verify the reply update. Check this draft before retrying." };
+}
+
 export async function replyToMessage(
   config: OutlookMailConfig,
   params: {

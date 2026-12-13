@@ -16,12 +16,16 @@ function registered(features?: string[]) {
   return names.sort();
 }
 
-it("maps the actual 1.7 registry bijectively onto the manifest, policy and full 2.0 registry", () => {
+const newDraftTools = ["m365_mail_save_reply_all_draft", "m365_mail_save_reply_draft"];
+
+it("covers the 1.7 registry and new tools in the manifest, policy and full registry", () => {
   const old = [...new Set(Object.values(previous).flat())].sort();
   const names = Object.values(v2.tools).sort();
   expect(old).toHaveLength(43);
   expect(Object.keys(v2.tools).sort()).toEqual(old);
   expect(new Set(names).size).toBe(43);
+  names.push(...newDraftTools);
+  names.sort();
   expect(names.every(name => /^m365_(mail|calendars|files|tasks|mailbox_rules)_[a-z_]+$/.test(name))).toBe(true);
   expect(Object.keys(TOOL_REQUIRED_FEATURE).sort()).toEqual(names);
   expect(createEntry().contracts?.tools.slice().sort()).toEqual(names);
@@ -43,8 +47,9 @@ it("preserves the default and each individual capability without accepting old s
         expect(() => registered([key])).toThrow(/Unknown/);
         expect(parseM365Features([feature.toLowerCase()])).toEqual([feature]);
       }
+      const additions = key === "default" || feature === "Mail.ReadWrite" ? newDraftTools : [];
       expect(registered(feature ? [feature] : undefined)).toEqual(
-        oldNames.map(name => v2.tools[name as keyof typeof v2.tools]).sort(),
+        [...oldNames.map(name => v2.tools[name as keyof typeof v2.tools]), ...additions].sort(),
       );
     }
   } finally {

@@ -257,7 +257,7 @@ Choose the narrowest delegated permission that supports the desired operation.
 | Feature | Desired capability | Minimum Microsoft Graph delegated permission |
 |---|---|---|
 | `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
-| `Mail.ReadWrite` | Move or flag mail; also enables mail reads | `Mail.ReadWrite` |
+| `Mail.ReadWrite` | Save drafts, move or flag mail, and read messages | `Mail.ReadWrite` |
 | `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
 | `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
 | `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
@@ -321,8 +321,11 @@ variables, defaults and examples.
 
 ## Tools
 
-The [tool reference](docs/TOOLS.md) lists all 43 tools and their requirements.
+The [tool reference](docs/TOOLS.md) lists all 45 tools and their requirements.
 The generated CLI replaces underscores in tool names with hyphens.
+
+For human review, use [`m365_mail_save_reply_draft` or `m365_mail_save_reply_all_draft`](docs/TOOLS.md#threaded-reply-drafts)
+to save an unsent reply with the quoted thread. Both work with `Mail.ReadWrite` alone.
 
 | Area | What you can do |
 |---|---|

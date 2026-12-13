@@ -8,6 +8,8 @@
 
 ## Retry ClawHub independently
 
+The ClawHub run retries only a missing npm tarball or attestation (HTTP 404) for up to about ten minutes total. If that read times out, use **Re-run failed jobs** on the separate ClawHub run. This repeats verification and skips npm publication. If the release run itself failed, use **Re-run failed jobs** there to resume from the failed job.
+
 Check the previous run and any ClawHub attempt ID first. A public 404 can mean a scan is pending. Wait for pending work to finish. Resolve blocked or failed scans with the publisher before resubmitting. For a mismatch, stop and investigate the tag, npm provenance and registry artifacts.
 
 For a tag containing this workflow, run **Publish package** from that tag with the same `release-tag` input. Alternatively, from this repository, set `tag` to the published tag and run

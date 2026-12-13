@@ -174,13 +174,23 @@ jobs:
 
           unset GH_TOKEN
           # Use a fresh URL on each read while npm and its CDN propagate the release.
+          # Share a ten-minute propagation budget across the two independent reads.
+          deadline=$((SECONDS + 600))
           fetch_npm() {
-            local try
-            for try in {1..7}; do
-              if curl -fsSL --max-time 30 "https://registry.npmjs.org/$1?$request&read=$try" -o "$2"; then
-                return 0
+            local try=0 delay status remaining
+            for delay in 0 10 20 40 50 60 60 60 60 60 60 60 60; do
+              remaining=$((deadline - SECONDS))
+              if (( delay > 0 )); then
+                (( remaining > 0 )) || return 1
+                if (( delay > remaining )); then delay=$remaining; fi
+                echo "npm returned 404 for $1. Retrying in ${delay}s."
+                sleep "$delay"
               fi
-              if (( try < 7 )); then sleep 10; fi
+              try=$((try + 1))
+              status="$(curl -sSL --max-time 30 -w '%{http_code}' \
+                "https://registry.npmjs.org/$1?$request&read=$try" -o "$2")" || return 1
+              if [[ "$status" == 200 ]]; then return 0; fi
+              [[ "$status" == 404 ]] || { echo "Unexpected npm HTTP $status for $1"; return 1; }
             done
             return 1
           }

@@ -6,7 +6,7 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 `carapace-m365` package (plugin ID `m365`).
 
 > [!WARNING]
-> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/README.md#upgrading-from-17-to-20).
+> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/1_7_to_2_0.md).
 
 ## Key features
 
@@ -17,7 +17,7 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 - Connect multiple accounts with a separate agent for each person.
 - Use the token broker to refresh credentials and receive Inbox notifications through webhooks.
 - Limit Microsoft Graph permissions and require approval for sensitive actions.
-- Preview tool renames with the [VS Code migration agent](migration/README.md#upgrading-from-17-to-20).
+- Preview tool renames with the [VS Code migration agent](migration/1_7_to_2_0.md).
 
 ## Contents
 

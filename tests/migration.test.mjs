@@ -196,15 +196,17 @@ it("keeps per-provider and sender rules distinct and leaves local controls alone
 it("links the discoverable checkout agent and its local dependencies from the README", () => {
   const agentPath = ".github/agents/m365-migrate.agent.md";
   const agent = readFileSync(agentPath, "utf8");
-  expect(readFileSync("README.md", "utf8")).toContain("](migration/README.md#upgrading-from-17-to-20)");
-  const guide = readFileSync("migration/README.md", "utf8");
-  expect(guide).toContain("## Upgrading from 1.7 to 2.0");
+  expect(readFileSync("README.md", "utf8")).toContain("](migration/1_7_to_2_0.md)");
+  expect(readFileSync("migration/README.md", "utf8")).toContain("](1_7_to_2_0.md)");
+  expect(agent).toContain("](../../migration/1_7_to_2_0.md)");
+  const guide = readFileSync("migration/1_7_to_2_0.md", "utf8");
+  expect(guide).toContain("# Upgrade from 1.7 to 2.0");
   const rows = [...agent.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|$/gm)].map(match => match.slice(1));
   expect(rows).toEqual([...Object.entries(mapping.tools), ...Object.entries(mapping.features)]);
   expect(new Set(Object.values(mapping.tools)).size).toBe(43);
   expect(agent).toMatch(/^---\nname: M365 migration\ndescription: .+\n---/);
   expect(guide).toContain("](../" + agentPath + ")");
-  expect(guide).toContain("/blob/v2.0.0/" + agentPath);
+  expect(agent).toContain("/blob/v2.0.0/" + agentPath);
   for (const path of ["migration/migrate.mjs", "migration/v2.json"]) {
     expect(agent).toContain("../../" + path);
     expect(guide).toContain(path.replace("migration/", ""));

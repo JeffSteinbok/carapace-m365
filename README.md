@@ -21,10 +21,15 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 
 ## Contents
 
-[Key features](#key-features) · [Architecture](#architecture) · [Quick start](#quick-start) ·
-[Least-privilege permissions](#least-privilege-permissions) · [Configuration](#configuration) ·
-[Tools](#tools) · [Token and state behavior](#token-and-state-behavior) ·
-[Multiple broker accounts](#multiple-broker-accounts) · [Development](#development)
+- [Key features](#key-features)
+- [Architecture](#architecture)
+- [Quick start](#quick-start)
+- [Least-privilege permissions](#least-privilege-permissions)
+- [Configuration](#configuration)
+- [Tools](#tools)
+- [Token and state behavior](#token-and-state-behavior)
+- [Multiple broker accounts](#multiple-broker-accounts)
+- [Development](#development)
 
 ## Architecture
 

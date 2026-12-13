@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2026-12-13)
+
+- Mail attachment saves filter metadata before downloading files and enforce
+  limits of 25 MiB per file, 50 MiB and 20 downloads per call. Mail and
+  calendar Graph JSON responses now default to an 8 MiB limit.
+
 ## 2.0.2 (2026-12-13)
 
 - Webhook decision gates now send only the subject by default. A positive

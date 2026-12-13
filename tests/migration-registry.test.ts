@@ -27,8 +27,8 @@ it("maps the actual 1.7 registry bijectively onto the manifest, policy and full 
   expect(createEntry().contracts?.tools.slice().sort()).toEqual(names);
   expect(registered([...M365_FEATURES])).toEqual(names);
   expect(registered([])).toEqual([]);
-  const readme = readFileSync("README.md", "utf8");
-  for (const name of names) expect(readme).toContain("`" + name + "`");
+  const reference = readFileSync("docs/TOOLS.md", "utf8");
+  for (const name of names) expect(reference).toContain("`" + name + "`");
 });
 
 it("preserves the default and each individual capability without accepting old spellings", () => {

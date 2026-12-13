@@ -7,8 +7,8 @@
 
 ## 1.7.1 (unreleased)
 
-- **Breaking change for local transfers.** Local transfers are disabled by default. Migrate from workspace paths and `localFileRoots` to [private per-account directories and host-issued references](README.md#local-file-transfers).
-- Keep absolute report paths for Outlook drafts and sends with an explicit [per-account agent allowlist](README.md#attaching-published-reports). Other outbound files require host-issued approvals.
+- **Breaking change for local transfers.** Local transfers are disabled by default. Migrate from workspace paths and `localFileRoots` to [private per-account directories and host-issued references](docs/CONFIGURATION.md#local-file-transfers).
+- Keep absolute report paths for Outlook drafts and sends with an explicit [per-account agent allowlist](docs/CONFIGURATION.md#attaching-published-reports). Other outbound files require host-issued approvals.
 - Bound Outlook attachments before buffering, including batches with both reports and approved files.
 - Restrict OneDrive downloads to new relative names with private staging and atomic publication.
 - Enforce the approved OneDrive conflict policy on the upload itself. Release attachment slots on interrupted responses without automatically resending mail.

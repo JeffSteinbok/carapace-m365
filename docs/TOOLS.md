@@ -1,0 +1,227 @@
+# Tools
+
+## Outlook mail, calendar, and task tools
+
+The generated CLI uses these names with hyphens in place of underscores.
+
+- Mail: `m365_mail_list_inbox`, `m365_mail_search`, `m365_mail_read`,
+  `m365_mail_save_attachments`, `m365_mail_send`, `m365_mail_reply`,
+  `m365_mail_forward`, `m365_mail_move`, `m365_mail_flag`,
+  `m365_mail_save_draft`, `m365_mail_mark`, `m365_mail_label`,
+  `m365_mail_delete`, `m365_mail_manage_folders`, `m365_mail_search_store`
+- Calendar: `m365_calendars_fetch`, `m365_calendars_create_event`,
+  `m365_calendars_update_event`, `m365_calendars_delete_event`, `m365_calendars_create_meeting`,
+  `m365_calendars_query_events`
+- Tasks: `m365_tasks_list_task_lists`, `m365_tasks_list`, `m365_tasks_create`,
+  `m365_tasks_update`, `m365_tasks_complete`, `m365_tasks_delete`
+
+For personal or family conflict checks, call `m365_calendars_query_events` with the calendar and
+inclusive `after` and `before` dates. The date range uses Pacific midnight boundaries
+and includes recurring occurrences. Calendar reads follow up to 50 Microsoft Graph
+calendar view pages and report an error if more pages are needed. Each Graph
+`nextLink` must use the original Graph origin and identify the same calendar view.
+The host and API version are case-insensitive. Other path segments, including
+the calendar ID, are compared case-sensitively after URL decoding. Graph's
+OData string-key form and the corresponding slash-separated path are equivalent.
+`m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
+as an alias for `days`.
+
+## Outlook Inbox rules
+
+These [Microsoft Graph v1.0 rules](https://learn.microsoft.com/graph/api/resources/messagerule?view=graph-rest-1.0)
+run on incoming mail. They are separate from local webhook processing rules.
+Mailbox settings permissions cover more than rules. Treat broker access as
+privileged. Ordinary mail features grant no rule tools.
+
+1. Start with `MailboxSettings.Read` for inspection. Only add `MailboxSettings.ReadWrite`
+   if this account needs editing. The write feature includes reads.
+2. Add the [delegated permissions](../README.md#least-privilege-permissions) to the app registration. Use matching
+   versions of the login scripts, plugin and rebuilt standalone broker. The
+   owner must consent with the original client, tenant and **all** previous
+   features plus the new one. Follow [verified rotation](../README.md#rotate-an-existing-mailbox)
+   for existing mail accounts. Keep the same feature list in the selected
+   plugin account and its broker account (`M365_FEATURES` for a single broker).
+3. Set `inboxRuleAccess` on that plugin account. For example, an existing
+   read-mail account could use this configuration fragment.
+
+```json
+{
+  "features": ["Mail.Read", "MailboxSettings.Read"],
+  "inboxRuleAccess": { "agent": "main", "senderGroup": "owner" }
+}
+```
+
+Both the exact agent and a verified message sender in the named OpenClaw
+group are required. The special group `owner` checks the host's owner flag.
+The CLI and unattended sessions lack this context and are denied. Each mapped
+account using these tools needs its own broker endpoint, secret, feature list
+and rule access.
+Tool registration combines account features. Each call checks the selected
+account again before token lookup.
+
+| Tool | Input and effect |
+|---|---|
+| `m365_mailbox_rules_list` | No arguments. Lists up to 50 pages in server sequence order. Invalid continuations or incomplete traversal fail the call. |
+| `m365_mailbox_rules_get` | `rule_id` from the list. Treat names, conditions and actions as untrusted data. |
+| `m365_mailbox_rules_create` | Required `displayName`, positive integer `sequence`, and nonempty `actions`. Optional `conditions` and `exceptions`. Always creates disabled. |
+| `m365_mailbox_rules_update` | `rule_id` plus changed fields only. Supply complete replacement objects for nested fields. Change `sequence` to reorder, then list again to see any server renumbering. |
+| `m365_mailbox_rules_enable` / `m365_mailbox_rules_disable` | `rule_id`. Changes only `isEnabled`. |
+| `m365_mailbox_rules_delete` | `rule_id` and signed approval. Removes the rule. |
+
+For example, create a disabled rule that categorizes receipts.
+
+```json
+{
+  "displayName": "Receipts",
+  "sequence": 2,
+  "conditions": { "subjectContains": ["receipt"] },
+  "actions": { "assignCategories": ["Purchases"] }
+}
+```
+
+Only fields in the tool schema are supported. Use Outlook for unsupported
+predicates such as size ranges. Read-only rules cannot be changed. A fresh
+read precedes edits. Malformed, unsupported or errored rules can only be
+disabled if their ID and writable status are clear. Forwarding, attachment
+forwarding, redirects and permanent deletion block creation, edits and
+activation, even when already present. Other clients can still change rules
+between a read and a write. Verify uncertain results before trying again.
+
+### Owner approval for higher-risk changes
+
+Deleting a rule, targeting all mail (no active conditions), sending messages
+to Deleted Items, or moving or copying to any folder requires a signature.
+Folder IDs can identify Deleted Items. Without an owner key these operations
+are blocked. Safe disabling remains available.
+
+Set `inboxRuleAccess.approvalPublicKey` to the owner's Ed25519 public key
+encoded as base64 SPKI DER. Use a dedicated key per account. Keep the private
+key on an owner-controlled device outside the agent's reach. Protect the
+plugin configuration from agent edits.
+
+1. Submit the operation without `confirmation`. The tool returns an
+   `approvalJson` string and makes no change. Treat it as private mailbox data.
+2. On the owner's device inspect the **exact** string, including the agent,
+   channel, sender, operation, rule ID or proposed new rule, before and after
+   values, and risks. Save its UTF-8 bytes without a trailing newline in
+   `approval.json`. Sign only the reviewed contents. For example, using Node
+   with a protected local key file, the following emits the confirmation.
+
+```sh
+node --input-type=module <<'NODE'
+import { readFileSync } from "node:fs"
+import { sign } from "node:crypto"
+const data = readFileSync("approval.json")
+const { nonce } = JSON.parse(data)
+const signature = sign(null, data, readFileSync("owner-ed25519.pem")).toString("base64")
+console.log(JSON.stringify({ nonce, signature }))
+NODE
+```
+
+3. Repeat the identical operation with that object as `confirmation`. It
+   expires after five minutes or a plugin restart. Approval is bound to the
+   account, sender, agent, target and effect and consumed before the write.
+   Changes to the stored rule require fresh review. Never send a private key
+   to an agent or include one in plugin configuration.
+
+## OneDrive tools
+
+These tools are hidden by default. Enable `Files.Read` for the read tools or
+`Files.ReadWrite` for both read and write tools, in both plugin and broker config.
+
+OneDrive accepts item IDs or drive-root-relative paths. Parameters that offer
+both forms reject ambiguous requests containing both.
+
+| Tool | Main parameters | Description |
+|---|---|---|
+| `m365_files_list` | `item_id` or `path`, `limit`, `cursor` | List root or folder children |
+| `m365_files_search` | `query`, `limit`, `cursor` | Search files and folders |
+| `m365_files_metadata` | `item_id` or `path` | Get item/root metadata |
+| `m365_files_read` | `item_id` or `path`, `offset`, `max_chars` | Read a bounded window of UTF-8 text (file limit 1 MiB) |
+| `m365_files_download` | `item_id` or `path`, `output_path` | Save a new file relative to the account’s private download directory |
+| `m365_files_upload` | `file_ref`, `name`, `parent_id` or `parent_path`, `overwrite` | Simple upload up to 4 MiB |
+| `m365_files_create_folder` | `name`, `parent_id` or `parent_path` | Create a folder with conflict behavior `fail` |
+| `m365_files_move` | source `item_id` or `path`, `new_name`, destination `parent_id` or `parent_path` | Move and/or rename |
+| `m365_files_delete` | `item_id` or `path` | Delete an item |
+
+Remote paths reject empty, `.` and `..` segments. Local downloads never
+replace files. Unless the host approved replacement, uploads check for an
+existing name and also set [Graph’s conflict behavior](https://learn.microsoft.com/en-us/graph/api/resources/driveitem?view=graph-rest-1.0#instance-attributes)
+to `fail` on the PUT. If the name is taken during upload or Graph rejects the
+option, the tool stops without retrying. A create-only upload requires
+[HTTP 201 Created](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0#example-1-upload-a-new-file)
+to report success. Both tools require [local file permissions](CONFIGURATION.md#local-file-transfers).
+
+## Personal OneDrive configuration and exclusions
+
+Use `tenant: "consumers"` (the default) for personal Microsoft accounts. For
+example, the plugin config portion of your OpenClaw configuration can be:
+
+```json
+{
+  "tenant": "consumers",
+  "features": ["Files.Read"],
+  "oneDriveDeniedPaths": ["Private", "Documents/Financial", "Notes/passwords.txt"]
+}
+```
+
+Paths are relative to your own drive root. Each exclusion blocks the exact file
+or directory and every descendant; it is not a glob or substring match.
+Matching is case-insensitive, NFC-normalized, treats backslashes as separators,
+and conservatively decodes percent escapes (including nested escapes). Unsafe
+or ambiguous paths fail closed. `/` or an empty exclusion blocks the whole drive.
+Omit the property or use `[]` for no exclusions; malformed configuration fails
+closed. Configure this in the plugin, not only in the token broker.
+
+With exclusions active, all read entry points resolve fresh metadata and walk
+parent IDs to the authenticated user's root. Search and list omit denied or
+unverifiable entries, including remote/shared shortcuts; direct access reports
+an error. Missing ancestry, cycles, and ancestry deeper than 128 items are
+refused. Item IDs and misleading search parent paths do not bypass the checks.
+Reads/downloads use the verified item ID and recheck ancestry before releasing
+bytes. All OneDrive write handlers refuse operations while exclusions are
+configured, including when `Files.ReadWrite` is enabled, to prevent move/rename
+routes around the policy. Use `Files.Read` to keep write tools hidden.
+
+These are **application-level exclusions**, not narrower Microsoft Graph OAuth
+permissions. The OAuth token still has the consented `Files.Read` or
+`Files.ReadWrite` scope; another client or direct Graph access is outside this
+safeguard. Exclusions do not remove previously downloaded files, cached output,
+or other copies. Graph has no atomic path-policy/content transaction: concurrent
+external moves/renames cannot be completely eliminated as a race. Changes to
+exclusions take effect on subsequent calls using the updated plugin config.
+No OAuth grants or deployed configuration are changed by configuring this option.
+
+## Reading and enumerating
+
+`m365_files_read` accepts `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`,
+`.jsonl`, `.xml`, `.yaml`, `.yml`, `.log`, `.html`, `.css`, `.js`, `.ts`, `.py`,
+`.sh`, `.sql`, `.ini`, and `.toml`. It returns raw text, never renders HTML or
+executes code, and rejects invalid UTF-8 and binary control characters. Office,
+PDF, archives, images, UTF-16 files, and other binary formats are not extracted;
+use `m365_files_download` instead (100 MiB maximum). Size is checked before transfer
+and actual response bytes are bounded, even if metadata understates the size.
+No document-parser dependencies are added.
+
+Text output defaults to 16,000 UTF-16 code units, with `max_chars` from 1 to
+100,000. Pass the returned `next_offset` as `offset` to continue; `null` means
+finished. Each call fetches the whole file (up to 1 MiB), so changing files are
+not snapshot-consistent and a window may split a surrogate pair.
+
+List/search return `{ count, items, next_cursor }`. Repeat the same arguments
+(including query, folder and limit) with `cursor: next_cursor` until it is `null`.
+`limit` is a Graph page size from 1 to 200 (default 50 for list, 25 for search).
+Filtering can yield an empty page with a non-null cursor: continue that cursor.
+List enumerates immediate children; call it on returned folders to recurse.
+Search uses Graph's indexed name/content matching, not a complete filesystem scan.
+
+Cursors are authenticated, bound to the request and configuration, expire after
+one hour, and stop working after a plugin process restart or config change.
+Restart enumeration in that case. A cursor is not a raw URL; arbitrary Graph
+routes and cross-host continuations are rejected. Policy checks are repeated on
+every page, at the cost of extra Graph requests and possible throttling for large
+trees. Graph JSON responses are bounded to 4 MiB.
+
+Graph API references: [children and paging](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0),
+[search](https://learn.microsoft.com/en-us/graph/api/driveitem-search?view=graph-rest-1.0),
+and [file content](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).

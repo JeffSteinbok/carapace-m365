@@ -13,7 +13,7 @@ feature inputs use Graph spelling. There are no aliases. Change the plugin,
 broker, policies, prompts and scheduled jobs together. Keep each account's
 existing capabilities and grants. Check each scheduled message and its
 `payload.toolsAllow` together. When upgrading from before 1.7.1, also review
-[local file transfers](../README.md#local-file-transfers). The rename never enables
+[local file transfers](../docs/CONFIGURATION.md#local-file-transfers). The rename never enables
 local transfers or grants permission to attach published reports.
 
 Open this checkout in VS Code, select **M365 migration** in the Agent picker
@@ -75,7 +75,7 @@ node migration/migrate.mjs --root "$STAGING" \
   and universal `*` unchanged. Stop for managed defaults, triggers, pinned
   authority or unsupported layouts. Never edit scheduler provenance.
   Audit encoded scheduler exports separately as described below.
-- The [local transfer controls](../README.md#local-file-transfers) are
+- The [local transfer controls](../docs/CONFIGURATION.md#local-file-transfers) are
   separate and default off. Never enable report paths or create approvals
   during a rename. If moving from pre-1.7.1, flag jobs using legacy paths,
   upload arguments or local overwrite for owner review before cutover.

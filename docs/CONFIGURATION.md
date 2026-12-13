@@ -1,0 +1,231 @@
+# Configuration
+
+| Plugin field | Environment | Purpose |
+|---|---|---|
+| `clientId` | `M365_CLIENT_ID` | Azure application/client ID |
+| `clientSecret` | `M365_CLIENT_SECRET` | Optional confidential-client secret |
+| `refreshToken` | `M365_REFRESH_TOKEN` | Direct-mode refresh token |
+| `directTokenStatePath` | `M365_DIRECT_TOKEN_STATE_PATH`, then `~/.openclaw/state/m365-direct-token.json` | Direct-mode durable token state |
+| `tenant` | `M365_TENANT`, then `consumers` | OAuth tenant such as `consumers`, `common`, or a tenant ID |
+| `tokenBrokerUrl` | `M365_TOKEN_BROKER_URL` | Broker `/token` URL |
+| `tokenBrokerSecret` | `M365_TOKEN_BROKER_SECRET` | Broker bearer secret |
+| `features` | `M365_FEATURES`, then `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Enabled tool capabilities; use the same list in the broker |
+| `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
+| `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
+| `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
+| `localTransfers` | Off | [Per-account local file permissions](#local-file-transfers) |
+| `access` | — | Optional per-calendar read/write access control (see below) |
+
+## Calendar deletion and attachment storage
+
+OpenClaw requests capability consent at install. Microsoft Graph delegated
+permissions and the plugin's [feature settings](../README.md#least-privilege-permissions)
+control which account operations are available.
+
+- Calendar event deletion and cancellation are off by default. Set
+  `allowCalendarDeletion: true` for the assigned account only if it needs
+  those operations. The tool requires one Graph event ID, the same ID as
+  `confirm_event_id` to check the intended target, and calendar write access
+  when an ACL is configured. Obtain explicit user confirmation before calling
+  the tool. Deleting an organizer's event may notify attendees.
+- To let an account save Outlook attachments locally, set
+  `attachmentSaveDirectory` to an existing private absolute directory
+  controlled by the gateway operator, on a filesystem that supports hard
+  links. Use a distinct directory for each account. On Unix, set mode `0700`
+  to keep attachment names and contents private. The tool saves new files only and reports existing
+  names it skipped. Omit `output_dir` or pass that same configured directory.
+
+Set these options on the plugin config for the default account or in the
+corresponding `accounts.<account-id>` entry for a mapped account.
+
+## Local file transfers
+
+**Migration for 1.7.1.** Local draft attachments, sent attachments, OneDrive
+uploads and OneDrive downloads start disabled. Existing `localFileRoots` entries
+are ignored. For recurring reports, keep using absolute paths in `attachment`
+after configuring [mail attachment access](#attaching-published-reports).
+For other files, migrate jobs to host-issued references. Mail without attachments and cloud-only OneDrive tools keep their
+existing feature checks. No new Microsoft scopes or sign-in are needed for the
+local controls. Outlook attachment saving retains its separate setting above.
+
+Set only the needed keys under the default plugin config or the selected
+`accounts.<id>` entry. Mapped accounts inherit no transfer permissions.
+Each `localTransfers` root enables one operation. Outbound references also
+need `approvalDirectory`. For example, an account with all four operations uses
+
+```json
+{
+  "localTransfers": {
+    "draftRoot": "/srv/transfers/a/drafts",
+    "sendRoot": "/srv/transfers/a/send",
+    "uploadRoot": "/srv/transfers/a/upload",
+    "downloadRoot": "/srv/transfers/a/download",
+    "approvalDirectory": "/srv/transfers/a/approvals"
+  }
+}
+```
+
+Create each directory first with its canonical absolute path and a different,
+non-nested location across all operations and accounts. Use owner-only
+directories (Unix mode `0700`, owned by the gateway user) including any
+subdirectories. Use an equivalent private ACL on Windows. Keep all directories
+and their ancestors under operator control, outside workspaces, media,
+configuration, secrets, mail stores and executable or watched directories.
+Do not use symlinks, hidden paths or shared mounts. Only stage reviewed
+copies of files for export. The host must supply an agent identity and an
+existing absolute workspace. That workspace grants no local file access.
+
+**Approving an outbound file.** The trusted operator reviews the file and
+destination, then runs the packaged helper as the gateway user outside the
+agent environment. Keep the helper, approval directory and gateway shell
+inaccessible to agents. Never pipe model-generated JSON directly to the helper.
+For a send from the default account, run this from the package directory
+
+```sh
+node dist/approve-transfer.js <<'JSON'
+{
+  "account": "default",
+  "agent": "main",
+  "action": "send",
+  "root": "/srv/transfers/a/send",
+  "approvalDirectory": "/srv/transfers/a/approvals",
+  "file": "report.pdf",
+  "destination": { "to": ["reader@example.invalid"], "cc": [] }
+}
+JSON
+```
+
+Give only the resulting opaque reference to the intended agent. Each reference
+covers one file and its SHA-256 digest, expires after five minutes and can be
+used once. For a mapped account use e.g. `"account": "accounts.partner"`.
+Use forward slashes for relative names. A failed attempt may consume references
+even if delivery fails. Check delivery before retrying with fresh approval.
+Remove unused expired records from the private approval directory.
+
+- For `m365_mail_send` and `m365_mail_save_draft`, pass references as
+  `attachment: ["<reference>"]`. Use action `send` or `draft` and its matching
+  root. Supply the exact ordered, trimmed To and CC arrays, including empty
+  arrays. Approval covers the file transfer to those recipients. Review
+  message text separately. Up to 10 files are allowed, with limits of 2 MiB
+  each, 3 MiB total and 4 MiB for the full JSON request including base64.
+  Encoding and message overhead reduce the usable total. Duplicate files are
+  rejected even with separate references. A gateway runtime processes one
+  attached message per account and four across accounts at a time. A busy
+  response leaves the references available until expiry. An interrupted
+  response releases the slot without resending. Check Sent Items or Drafts
+  before requesting fresh approval because Graph may have accepted the request.
+- For `m365_files_upload`, replace `local_path` with `file_ref`. Use action
+  `upload`, the upload root and a destination such as
+  `{"parent_id":"","parent_path":"Reports","name":"report.pdf","overwrite":false}`.
+  Include both parent fields and leave unused values empty. Pass matching
+  tool parameters. The limit is 4 MiB.
+- For `m365_files_download`, supply a relative `output_path` such as
+  `reports/report.pdf` under the download root. Omit `overwrite`. The parent
+  directory must exist and the filesystem must support hard links. The
+  result reports the relative name. Treat downloaded contents as untrusted.
+
+## Attaching published reports
+
+For a recurring report, configure `mailAttachmentAccess` on the default account
+or one `accounts.<id>` entry. This grants one named agent standing read access
+for the listed Outlook actions. No staging, per-file approval or
+`localTransfers` setting is needed. For example, a host that publishes weekly
+PDFs and Markdown snapshots can use this account configuration fragment
+
+```json
+{
+  "mailAttachmentAccess": {
+    "agent": "main",
+    "actions": ["draft", "send"],
+    "directories": [
+      "/Users/operator/.openclaw/published-reports/api-cost",
+      "/Users/operator/.openclaw/published-reports/finance-snapshot"
+    ],
+    "senderGroup": "reviewer",
+    "sessionKey": "agent:main:imessage:direct:reviewer"
+  }
+}
+```
+
+Replace the example paths, agent, trusted sender group and exact session
+key with your host's values. Use `["draft"]` to permit drafts alone. Existing
+account routing, `Mail.ReadWrite` for drafts and `Mail.Send` for sends still apply.
+Pass the original absolute path in either tool, for example
+
+```json
+{
+  "attachment": [
+    "/Users/operator/.openclaw/published-reports/api-cost/2026-01-05/2026-01-05.pdf"
+  ]
+}
+```
+
+- For ordinary directories such as `/srv/reports/published`, use dedicated
+  private directories outside the agent workspace, with the same isolation and
+  permission requirements as transfer roots. All visible regular files in those
+  directories and their private subdirectories are eligible. Keep private
+  originals elsewhere. If omitted for ordinary directories, `senderGroup` and
+  `sessionKey` impose no additional restrictions on the named agent.
+- Inside OpenClaw state, the only eligible directories are individual
+  `published-reports/<collection>` directories. These require both a verified
+  sender group and an exact direct session matching the agent and channel.
+  Only private dated files named `YYYY-MM-DD/YYYY-MM-DD.pdf` or `.md` with
+  matching dates qualify. The publication index, metadata, shared media and
+  other state remain inaccessible. Use canonical paths without `~` or links.
+- The same count, byte, encoding and concurrency limits apply to report paths
+  and references combined. This grant allows reuse with any mail recipients
+  otherwise permitted by the host. Use single-use references instead if each
+  destination needs approval. No local writes or OneDrive permissions are
+  granted. Remove the account’s `mailAttachmentAccess` to revoke path access.
+
+## Calendar access control
+
+Add an `access` block to restrict which agents and verified senders can read
+or write each calendar. The calendar ids are `personal` (the default calendar)
+and `family`. The rules come from
+[carapace-plugin-sdk](https://github.com/JeffSteinbok/carapace-plugin-sdk#call-context-and-access-control-v31):
+
+- **A grant** is `"*"` or `{ "agent": ..., "sender": ... }`. Every field in a grant must match, and any one matching grant allows the call.
+- **`agent`** is an OpenClaw agent id.
+- **`sender`** names an OpenClaw root-config `accessGroups` entry (`type: "message.senders"`), or the special name `"owner"`.
+- **Turns with no sender** (cron, `openclaw agent`, heartbeat) match only grants with no `sender` field.
+- **No `access` block** allows everything, the same as before.
+- **Default-deny** applies once `access.calendars` exists. An unlisted calendar, or an op with no grant list, is denied.
+
+```json
+{
+  "accessGroups": {
+    "jeff": { "type": "message.senders", "members": { "imessage": ["+14255550100", "jeff@example.com"], "discord": ["123456789012345678"] } }
+  },
+  "plugins": {
+    "entries": {
+      "m365": {
+        "config": {
+          "access": {
+            "calendars": {
+              "family":   { "read": ["*"], "write": ["*"] },
+              "personal": { "read": [{ "agent": "main" }, { "sender": "jeff" }], "write": [{ "agent": "main" }] }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+How each tool is checked:
+
+| Tool | Check |
+|---|---|
+| `m365_calendars_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. It errors only when none are readable |
+| `m365_calendars_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
+| `m365_calendars_create_event` | write on `calendar` (default `personal`) |
+| `m365_calendars_create_meeting` | write on `personal` |
+| `m365_calendars_update_event`, `m365_calendars_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
+
+A denial is returned as a tool error, for example
+`Access denied: agent "family" / sender +14255550100 may not read calendar "personal"`.
+It carries no event data and is logged once through the plugin logger. The
+standalone CLI reads config from the environment, so it never has an `access`
+block and is not restricted.

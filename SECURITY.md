@@ -45,13 +45,13 @@ symlinks at the destination name are skipped.
 
 ## Local transfers
 
-The [migration guide](README.md#local-file-transfers) describes separate,
+The [migration guide](docs/CONFIGURATION.md#local-file-transfers) describes separate,
 default-off account grants for draft attachments, sent attachments, OneDrive
 uploads and local downloads. Cloud read permission alone cannot enable local
 writes. The configured account and agent come from trusted host routing.
 The workspace and shared media directory have no implicit authority.
 
-The optional [mail attachment allowlist](README.md#attaching-published-reports)
+The optional [mail attachment allowlist](docs/CONFIGURATION.md#attaching-published-reports)
 authorizes direct paths for one account, agent and named mail actions.
 It grants standing access to every eligible report in each listed directory,
 including future publications. It does not bind recipients. Limit the grant

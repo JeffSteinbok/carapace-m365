@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased (2026-12-13)
+## 2.0.1 (2026-12-13)
 
-- Add `m365_mail_save_reply_draft` and `m365_mail_save_reply_all_draft` for unsent threaded replies with text or HTML, an optional per-message signature and the quoted conversation. Both use `Mail.ReadWrite` alone.
+- Add `m365_mail_save_reply_draft` and `m365_mail_save_reply_all_draft` for unsent threaded replies with text or HTML, an optional per-message signature and the quoted conversation. Both use `Mail.ReadWrite` alone and never send mail (#59).
+- Update the Microsoft 365 logo and package icon.
+- Reorganize the README, link the tool and configuration references and clarify the upgrade from 1.7 to 2.0.
+- Document private vulnerability reporting and add GitHub forms for bug reports and feature requests.
+- Skip duplicate npm publications and update the development build tool tsup to 9.
 
 ## 2.0.0 (2026-12-12)
 

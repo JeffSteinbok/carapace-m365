@@ -1,13 +1,18 @@
 # Changelog
 
-## Unreleased
-
-### 2026-12-13
+## 2.0.2 (2026-12-13)
 
 - Webhook decision gates now send only the subject by default. A positive
   `body_chars` still opts into a body excerpt. Set each gate's `fields` to
   restore other inputs or use `[]` for no mail data. Service and JSONL gate
-  records now omit mail content and transport errors (#77).
+  records now omit mail content and transport errors. Update the standalone
+  webhook service to pick up these changes. Actions still receive the message
+  (#77, #78).
+- The README covers installation from ClawHub, npm or a local clone and how
+  to restart the gateway. The package description drops the leading emoji (#79).
+- ClawHub publication now waits up to about ten minutes for missing npm
+  tarballs or attestations. A failed ClawHub run can be retried independently
+  without publishing to npm again (#80).
 
 ## 2.0.1 (2026-12-13)
 

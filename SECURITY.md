@@ -1,5 +1,13 @@
 # Security
 
+## Reporting a vulnerability
+
+To report a vulnerability privately, open this repository’s **Security** tab on GitHub
+and select [Report a vulnerability](https://github.com/JeffSteinbok/carapace-m365/security/advisories/new).
+Do not disclose vulnerabilities in public issues.
+
+## Permissions and credentials
+
 The app uses Microsoft Graph delegated permissions for the signed-in account.
 The default features request `Mail.ReadWrite`, `Mail.Send`,
 `Calendars.ReadWrite`, and `Tasks.ReadWrite`. Read-only features request

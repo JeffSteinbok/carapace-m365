@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import https from "node:https";
+import { writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { issueReference } from "../src/local-file.js";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+});
 
 // Calendar access control: tools are registered as factories and receive the
 // trusted OpenClaw tool context; config.access.calendars gates each calendar.
@@ -430,16 +436,15 @@ describe("Outlook attachment storage", () => {
 
   function attachmentResponse(names: string[]) {
     return JSON.stringify({ value: names.map(name => ({
-      name,
+      name, id: name, size: 14,
       contentType: "image/png",
-      contentBytes: Buffer.from("new attachment").toString("base64"),
     })) });
   }
 
   it("saves new files without overwriting existing files", async () => {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(resolve(directory, "existing.png"), "existing");
-    mockHttpsSeq([TOKEN, 200], [attachmentResponse(["existing.png", "fresh.png"]), 200]);
+    mockHttpsSeq([TOKEN, 200], [attachmentResponse(["existing.png", "fresh.png"]), 200], ["new attachment", 200]);
     const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
     const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
 
@@ -448,6 +453,63 @@ describe("Outlook attachment storage", () => {
     expect(readFileSync(resolve(directory, "existing.png"), "utf8")).toBe("existing");
     expect(readFileSync(resolve(directory, "fresh.png"), "utf8")).toBe("new attachment");
     expect(readdirSync(directory).sort()).toEqual(["existing.png", "fresh.png"]);
+  });
+
+  it("downloads only matching files within the size limits", async () => {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const metadata = JSON.stringify({ value: [
+      { id: "a", name: "huge.png", contentType: "image/png", size: 25 * 1024 * 1024 + 1 },
+      { id: "b", name: "memo.txt", contentType: "text/plain", size: 1 },
+      { id: "c/d", name: "ok.png", contentType: "image/png", size: 2 },
+    ] });
+    const spy = mockHttpsSeq([TOKEN, 200], [metadata, 200], ["ok", 200]);
+    const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
+    expect(result.warnings).toEqual([expect.stringContaining("huge.png because it exceeds the 25 MiB")]);
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy.mock.calls[1][0]).toContain("/attachments?$select=id,name,contentType,size,isInline");
+    expect(spy.mock.calls[2][0]).toContain("/attachments/c%2Fd/$value");
+    expect(readdirSync(directory)).toEqual(["ok.png"]);
+  });
+
+  it("charges actual bytes to the total even when metadata understates the size", async () => {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const max = 25 * 1024 * 1024;
+    const metadata = JSON.stringify({ value: [
+      { id: "a", name: "first.png", contentType: "image/png", size: 1 },
+      { id: "b", name: "second.png", contentType: "image/png", size: 1 },
+      { id: "c", name: "last.png", contentType: "image/png", size: max },
+    ] });
+    const spy = mockHttpsSeq([TOKEN, 200], [metadata, 200], ["x".repeat(max), 200], ["y", 200]);
+    const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
+    expect(result.count).toBe(2);
+    expect(result.warnings).toEqual([expect.stringContaining("50 MiB total")]);
+    expect(spy).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops after 20 downloads", async () => {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const names = Array.from({ length: 21 }, (_, i) => i + ".png");
+    const spy = mockHttpsSeq([TOKEN, 200], [attachmentResponse(names), 200],
+      ...names.map((): [string, number] => ["new attachment", 200]));
+    const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
+    expect(result.count).toBe(20);
+    expect(spy).toHaveBeenCalledTimes(22);
+  });
+
+  it("removes a partially written staging file on failure", async () => {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    mockHttpsSeq([TOKEN, 200], [attachmentResponse(["fresh.png"]), 200], ["new attachment", 200]);
+    const { tools } = await loadPlugin({ attachmentSaveDirectory: directory });
+    vi.mocked(writeFile).mockImplementationOnce(async file => {
+      writeFileSync(String(file), "partial");
+      throw new Error("disk full");
+    });
+    const result = text(await tools.m365_mail_save_attachments(family).execute("id", { message_id: "msg1" }));
+    expect(result.error).toContain("disk full");
+    expect(readdirSync(directory)).toEqual([]);
   });
 
   it("skips a destination symlink without writing to its target", async (ctx) => {

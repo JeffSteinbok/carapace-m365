@@ -34,6 +34,9 @@ control which account operations are available.
   links. Use a distinct directory for each account. On Unix, set mode `0700`
   to keep attachment names and contents private. The tool saves new files only and reports existing
   names it skipped. Omit `output_dir` or pass that same configured directory.
+  The tool checks the first page of metadata (up to 1 MiB) and downloads
+  matching files up to 25 MiB each, 50 MiB total and 20 files per call.
+  Check `warnings` for skipped sizes, limits and additional pages.
 
 Set these options on the plugin config for the default account or in the
 corresponding `accounts.<account-id>` entry for a mapped account.

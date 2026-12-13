@@ -42,6 +42,10 @@ export interface OutlookCalendarConfig {
 // ---------------------------------------------------------------------------
 
 const CALENDAR_PAGE_LIMIT = 50;
+const GRAPH_JSON_LIMIT = 8 * 1024 * 1024;
+const SAVE_FILE_LIMIT = 25 * 1024 * 1024;
+const SAVE_TOTAL_LIMIT = 50 * 1024 * 1024;
+const SAVE_COUNT_LIMIT = 20;
 const SCOPES = {
   calendarRead: ["Calendars.Read"],
   calendarWrite: ["Calendars.ReadWrite"],
@@ -67,8 +71,8 @@ function taskReadScopes(config: OutlookCalendarConfig): readonly string[] {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-function httpGet(url: string, token: string, extraHeaders: Record<string, string> = {}): Promise<{ status: number; data: string }> {
-  return httpRequest("GET", url, token, undefined, extraHeaders);
+function httpGet(url: string, token: string, extraHeaders: Record<string, string> = {}, maxResponseBytes?: number): Promise<{ status: number; data: string }> {
+  return httpRequest("GET", url, token, undefined, extraHeaders, maxResponseBytes);
 }
 
 function httpPostJson(url: string, token: string, body: string): Promise<{ status: number; data: string }> {
@@ -81,6 +85,7 @@ async function httpRequest(
   token: string,
   body?: string,
   extraHeaders: Record<string, string> = {},
+  maxResponseBytes = GRAPH_JSON_LIMIT,
 ): Promise<{ status: number; data: string }> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -88,7 +93,7 @@ async function httpRequest(
     ...extraHeaders,
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await nodeHttpRequest({ method, url, headers, body });
+  const response = await nodeHttpRequest({ method, url, headers, body, maxResponseBytes });
   return { status: response.status, data: response.body.toString("utf8") };
 }
 
@@ -172,8 +177,8 @@ export async function getGraphAccessToken(
   return getTokenManager(config).getAccessToken(scopes);
 }
 
-async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}): Promise<unknown> {
-  const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders);
+async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}, maxResponseBytes?: number): Promise<unknown> {
+  const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders, maxResponseBytes);
   return JSON.parse(res.data);
 }
 
@@ -1054,7 +1059,15 @@ export async function saveAttachments(
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const filters = params.content_types ?? ["image/*"];
-  const attData = await graphGet(token, `/me/messages/${encodeURIComponent(msgId)}/attachments`) as { value: Array<Record<string, unknown>> };
+  const path = `/me/messages/${encodeURIComponent(msgId)}/attachments`;
+  const attData = await graphGet(token, `${path}?$select=id,name,contentType,size,isInline`, {}, 1024 * 1024) as {
+    value: Array<Record<string, unknown>>;
+    "@odata.nextLink"?: string;
+  };
+  const warnings: string[] = [];
+  if (attData["@odata.nextLink"]) warnings.push("Only the first page of attachments was processed.");
+  let remaining = SAVE_TOTAL_LIMIT;
+  let downloads = 0;
   const saved: string[] = [];
   const skippedExisting: string[] = [];
   let staging: string | undefined;
@@ -1062,7 +1075,8 @@ export async function saveAttachments(
     for (const att of attData.value ?? []) {
       const ct = String(att.contentType ?? "");
       const matches = filters.some(f => f.endsWith("/*") ? ct.startsWith(f.slice(0, -1)) : ct === f);
-      if (!matches || typeof att.contentBytes !== "string") continue;
+      if (!matches || typeof att.id !== "string" || !att.id) continue;
+      if (att["@odata.type"] && att["@odata.type"] !== "#microsoft.graph.fileAttachment") continue;
       const originalName = String(att.name ?? "");
       const leaf = basename(originalName);
       const reservedOnWindows = process.platform === "win32" && (
@@ -1073,6 +1087,18 @@ export async function saveAttachments(
         ? leaf
         : `attachment-${createHash("sha256").update(originalName).digest("hex").slice(0, 12)}`;
       const file = join(destination, name);
+      if (downloads >= SAVE_COUNT_LIMIT || remaining === 0) {
+        warnings.push("Stopped at the limit of 20 downloads or 50 MiB per call.");
+        break;
+      }
+      if (typeof att.size !== "number" || !Number.isSafeInteger(att.size) || att.size < 0) {
+        warnings.push(`Skipped ${name} because its size is unknown.`);
+        continue;
+      }
+      if (att.size > SAVE_FILE_LIMIT || att.size > remaining) {
+        warnings.push(`Skipped ${name} because it exceeds the ${att.size > SAVE_FILE_LIMIT ? "25 MiB file" : "50 MiB total"} limit.`);
+        continue;
+      }
       const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
@@ -1081,11 +1107,22 @@ export async function saveAttachments(
         continue;
       }
 
+      // Read raw bytes so the transport enforces both budgets before buffering.
+      downloads++;
+      const response = await nodeHttpRequest({
+        method: "GET",
+        url: `${GRAPH_BASE}${path}/${encodeURIComponent(att.id)}/$value`,
+        headers: { Authorization: `Bearer ${token}` },
+        maxResponseBytes: Math.min(SAVE_FILE_LIMIT, remaining),
+      });
+      if (response.status !== 200) throw new Error(`Attachment download failed (HTTP ${response.status})`);
+      remaining -= response.body.length;
+
       // Stage the complete file before exposing its name. link() creates the
       // destination atomically and fails if anything already occupies it.
       staging ??= await mkdtemp(join(destination, ".m365-attachments-"));
       const stagedFile = join(staging, "attachment");
-      await writeFile(stagedFile, Buffer.from(att.contentBytes, "base64"), { flag: "wx", mode: 0o600 });
+      await writeFile(stagedFile, response.body, { flag: "wx", mode: 0o600 });
       try {
         await link(stagedFile, file);
         saved.push(file);
@@ -1107,7 +1144,7 @@ export async function saveAttachments(
       await rmdir(staging);
     }
   }
-  return { saved, count: saved.length, skipped_existing: skippedExisting };
+  return { saved, count: saved.length, skipped_existing: skippedExisting, ...(warnings.length && { warnings }) };
 }
 
 // ---------------------------------------------------------------------------

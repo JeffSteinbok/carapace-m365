@@ -197,6 +197,9 @@ it("links the discoverable checkout agent and its local dependencies from the RE
   const agentPath = ".github/agents/m365-migrate.agent.md";
   const agent = readFileSync(agentPath, "utf8");
   const readme = readFileSync("README.md", "utf8");
+  const rows = [...agent.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|$/gm)].map(match => match.slice(1));
+  expect(rows).toEqual([...Object.entries(mapping.tools), ...Object.entries(mapping.features)]);
+  expect(new Set(Object.values(mapping.tools)).size).toBe(43);
   expect(agent).toMatch(/^---\nname: M365 migration\ndescription: .+\n---/);
   expect(readme).toContain("](" + agentPath + ")");
   expect(readme).toContain("/blob/v2.0.0/" + agentPath);

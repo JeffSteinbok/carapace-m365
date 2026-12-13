@@ -191,6 +191,47 @@ The service binds to `127.0.0.1:18790` by default, exposes authenticated
 [webhook service guide](https://github.com/JeffSteinbok/carapace-m365/blob/main/services/m365-webhook/README.md) for proxy,
 state, deployment, and systemd details.
 
+#### Decision gates
+
+In the file at `M365_WEBHOOK_CONFIG_PATH`, set a mail rule's `"gate": "urgent"`
+to ask the model a question after the rule matches and before its actions run.
+Define the gate alongside `mail_rules` in the same file.
+
+```json
+{
+  "decision_gates": {
+    "urgent": {
+      "fields": ["senderDomain", "subject"],
+      "questions": {
+        "urgent": {
+          "type": "boolean",
+          "instructions": "Does the subject indicate a deadline today?",
+          "criteria": { "true": "Due today", "false": "No deadline today" }
+        }
+      }
+    }
+  }
+}
+```
+
+Each gate controls the model's `state.email`. The default sends only `subject`.
+An existing positive `body_chars` also includes that many characters of body
+text unless you supply `fields`. Use `"fields": []` to send no email data.
+Questions, configured context, local time and quiet hours still reach the model.
+
+Choose any combination of `senderDomain` (domain only), `from` (name and address),
+`subject`, `receivedAt`, `hasAttachments`, `authentication` (SPF, DKIM and DMARC)
+and `bodyExcerpt` (up to 1,500 characters by default, limited by `body_chars`,
+omitted at zero). An invalid field list skips the rule's actions without
+calling the model. Gate edits reload with rules. Restart for changes to
+`decisions`, including the transport and log path.
+
+Gate records in the service log and optional `decisions.log_file` JSONL file
+contain only the gate name, decision, per-question probabilities (`p`),
+latency (`latency_ms`) and action outcome (`run` or `skip`). They omit mail
+content and transport errors. These controls apply to gate evaluation only.
+Actions still receive the message and can deliver or log content.
+
 ### 3. Install and configure the plugin
 
 ```sh

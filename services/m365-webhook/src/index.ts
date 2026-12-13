@@ -364,6 +364,8 @@ export function validateAgentRoutes(runtime: RuntimeConfig, allowlist: readonly 
   }
   const decisions = runtime.decisions as { agent?: string } | undefined;
   if (decisions) check(decisions.agent ?? "main");
+  const gates = runtime.decision_gates as Record<string, { agent?: string }> | undefined;
+  for (const gate of Object.values(gates ?? {})) check(gate?.agent ?? decisions?.agent ?? "main");
   return runtime;
 }
 
@@ -389,8 +391,10 @@ async function createAccountContext(config: ServiceConfig): Promise<AccountConte
     },
   });
   const graph = new GraphClient(tokens);
-  const readRules = () => {
+  const readRules = (current?: RuntimeConfig) => {
     const runtime = loadRuntimeConfig(config.runtimeConfigPath, logger);
+    // Validate reloaded gates against the transport and agent in use until restart.
+    if (current) runtime.decisions = current.decisions;
     return config.accountId ? validateAgentRoutes(runtime, config.allowedAgents ?? []) : runtime;
   };
   let runtimeConfig: RuntimeConfig;
@@ -400,7 +404,7 @@ async function createAccountContext(config: ServiceConfig): Promise<AccountConte
     logger("Refused runtime configuration outside the account allowlist; starting with empty rules");
     runtimeConfig = {};
   }
-  const pipelineRules = buildPipelineRules(runtimeConfig);
+  let pipelineRules = buildPipelineRules(runtimeConfig);
   const trustedForwarders = buildTrustedForwarders(runtimeConfig, logger);
   const registry = new ActionRegistry();
   registerBuiltinActions(registry, { mailboxPrefixResolver: () => "📬" });
@@ -428,13 +432,14 @@ async function createAccountContext(config: ServiceConfig): Promise<AccountConte
       debounce = setTimeout(() => {
         let reloaded: RuntimeConfig;
         try {
-          reloaded = readRules();
+          reloaded = readRules(runtimeConfig);
         } catch {
           logger("Refused runtime configuration outside the account allowlist");
           return;
         }
         const updated = buildPipelineRules(reloaded);
-        pipelineRules.splice(0, pipelineRules.length, ...updated);
+        pipelineRules = updated;
+        runtimeConfig = { ...runtimeConfig, decision_gates: reloaded.decision_gates };
         trustedForwarders.splice(0, trustedForwarders.length, ...buildTrustedForwarders(reloaded, logger));
         logger(
           `runtime config reloaded: ${updated.length} mail rule(s), `
@@ -464,7 +469,7 @@ async function createAccountContext(config: ServiceConfig): Promise<AccountConte
     getPipelineRules: () => pipelineRules,
     getTrustedForwarders: () => trustedForwarders,
     registry,
-    runtimeConfig,
+    get runtimeConfig() { return runtimeConfig; },
     notifyChannel: config.notifyChannel,
     notifyTarget: config.notifyTarget,
     pipelineWorkspace: config.pipelineWorkspace,

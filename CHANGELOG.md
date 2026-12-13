@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### 2026-12-13
+
+- Webhook decision gates now send only the subject by default. A positive
+  `body_chars` still opts into a body excerpt. Set each gate's `fields` to
+  restore other inputs or use `[]` for no mail data. Service and JSONL gate
+  records now omit mail content and transport errors (#77).
+
 ## 2.0.1 (2026-12-13)
 
 - Add `m365_mail_save_reply_draft` and `m365_mail_save_reply_all_draft` for unsent threaded replies with text or HTML, an optional per-message signature and the quoted conversation. Both use `Mail.ReadWrite` alone and never send mail (#59).

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import { PassThrough } from "node:stream";
-import { rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   DEFAULT_M365_FEATURES,
@@ -344,6 +344,54 @@ describe("m365 webhook token broker", () => {
     expect(store.load().subscriptionId).toBe("subscription-old");
   });
 
+  it("sends only each gate's selected fields and keeps both logs content-free", async () => {
+    mkdirSync(scratch, { recursive: true });
+    const requests = resolve(scratch, "requests.jsonl");
+    const log_file = resolve(scratch, "gates.jsonl");
+    const command = [process.execPath, "-e", `
+      require("node:fs").appendFileSync(process.argv[1], process.argv[2] + "\\n");
+      const req = JSON.parse(process.argv[2]);
+      console.log(JSON.stringify(req.purpose === "mail-gate.none"
+        ? { status: "unavailable", reason: "private failure" }
+        : { status: "ok", answers: { urgent: { probabilityTrue: 0.8 } } }));
+    `, requests, "{params}"];
+    const questions = { urgent: { type: "boolean", instructions: "Urgent?", criteria: { true: "yes", false: "no" } } };
+    const decision_gates = {
+      minimal: { questions },
+      domain: { questions, fields: ["senderDomain"] },
+      excerpt: { questions, fields: ["bodyExcerpt"], body_chars: 7 },
+      legacy: { questions, body_chars: 3 },
+      none: { questions, fields: [], body_chars: 100, on_unavailable: "block" },
+      invalid: { questions, fields: ["unknown"] },
+    };
+    const registry = new ActionRegistry();
+    const handler = vi.fn(async () => []);
+    registry.register("test", handler);
+    const logger = vi.fn();
+    const graph = { fetchMessage: async () => ({
+      id: "private-id", subject: "private subject", bodyPreview: "private body",
+      from: { emailAddress: { name: "private name", address: "private@example.test" } },
+    }) } as unknown as GraphClient;
+    await handleNotification(JSON.stringify({ value: [{ clientState: "ok", resourceData: { id: "private-id" } }] }), {
+      graph, registry, logger, clientState: "ok", pipelineWorkspace: scratch,
+      notifyChannel: "test", notifyTarget: "test",
+      runtimeConfig: { decisions: { command, log_file }, decision_gates },
+      pipelineRules: Object.keys(decision_gates).map(gate => ({ id: "rule", gate, actions: ["test"], continue: true })),
+    });
+    const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(lines(requests).map(req => req.request.state.email)).toEqual([
+      { subject: "private subject" }, { senderDomain: "example.test" }, { bodyExcerpt: "private" },
+      { subject: "private subject", bodyExcerpt: "pri" }, {},
+    ]);
+    expect(handler).toHaveBeenCalledTimes(4);
+    expect(lines(log_file)).toEqual(Object.keys(decision_gates).map((gate, i) => ({
+      gate, latency_ms: expect.any(Number), decision: i < 4 ? "pass" : i === 4 ? "unavailable" : "invalid",
+      p: i < 4 ? { urgent: 0.8 } : {}, outcome: i < 4 ? "run" : "skip",
+    })));
+    expect(JSON.stringify(logger.mock.calls)).not.toMatch(/private|example\.test/);
+    for (const line of lines(log_file)) expect(logger).toHaveBeenCalledWith(JSON.stringify(line));
+  });
+
   it("releases failures before dispatch and deduplicates after a delivery drop", async () => {
     const store = new StateStore(resolve(scratch, "notification-state.json"));
     const fetchMessage = vi.fn().mockRejectedValueOnce(new Error("Graph unavailable")).mockResolvedValue({
@@ -560,5 +608,6 @@ describe("account rule routes", () => {
     expect(() => validateAgentRoutes(rules("main", "agent:main:mail"), ["reader"])).toThrow(/allowlist/);
     expect(() => validateAgentRoutes(rules("reader", "agent:main:mail"), ["reader"])).toThrow(/allowlist/);
     expect(() => validateAgentRoutes({ decisions: { agent: "main" } }, ["reader"])).toThrow(/allowlist/);
+    expect(() => validateAgentRoutes({ decision_gates: { test: { agent: "main" } } }, ["reader"])).toThrow(/allowlist/);
   });
 });

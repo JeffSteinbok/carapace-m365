@@ -3,10 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ActionRegistry,
   executeRules,
+  selectMatchingRules,
+  type ActionResult,
   type MailEnvelope,
 } from "carapace-mail-runtime";
 import { log, type MailRule, type TrustedForwarder } from "./config.js";
 import { dispatchResults } from "./dispatch.js";
+import { gatePasses } from "./gates.js";
 import { GraphClient, type GraphMessage } from "./graph.js";
 import { MailStore } from "@carapace/m365-mail-store";
 import { OutlookProviderClient } from "./provider.js";
@@ -190,7 +193,6 @@ export async function handleNotification(
       const message = await options.graph.fetchMessage(messageId);
       const envelope = messageToEnvelope(message, options.trustedForwarders);
       if (options.accountId) envelope.account_id = options.accountId;
-      logger(`received: "${envelope.subject}" from ${envelope.sender_email}`);
 
       if (options.mailStore?.enabled) {
         const internetMessageId = message.internetMessageHeaders
@@ -211,17 +213,21 @@ export async function handleNotification(
         logger(`mail-store: stored message ${message.id}`);
       }
 
-      const [, results] = await executeRules(
-        envelope,
-        options.pipelineRules as Record<string, unknown>[],
-        options.registry,
-        provider,
-        {
+      // Select once to preserve "continue" even when a gate blocks a rule.
+      const results: ActionResult[] = [];
+      for (const rule of selectMatchingRules(envelope, options.pipelineRules, logger)) {
+        const gate = rule.gate as string | undefined;
+        if (gate && !await gatePasses(gate, envelope, provider, options.runtimeConfig, logger)) continue;
+        const [, actions] = await executeRules(envelope, [{ id: rule.id, actions: rule.actions }], options.registry, provider, {
           workspace: options.pipelineWorkspace,
-          logger,
+          logger: message => {
+            // The runtime's match summary contains the sender and subject.
+            if (!message.startsWith("matched mail rule(s):")) logger(message);
+          },
           config: options.runtimeConfig,
-        },
-      );
+        });
+        results.push(...actions);
+      }
       options.notificationStore?.completeNotification(messageId);
       try {
         await dispatchResults(results, {

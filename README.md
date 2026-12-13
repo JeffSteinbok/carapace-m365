@@ -29,6 +29,7 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 - [Key features](#key-features)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
+  - [Install and configure the plugin](#3-install-and-configure-the-plugin)
 - [Least-privilege permissions](#least-privilege-permissions)
 - [Configuration](#configuration)
 - [Tools](#tools)
@@ -234,10 +235,41 @@ Actions still receive the message and can deliver or log content.
 
 ### 3. Install and configure the plugin
 
+Choose one installation method.
+
+#### From ClawHub (recommended)
+
 ```sh
-openclaw plugins install clawhub:carapace-m365
+openclaw plugins install carapace-m365
 ```
 
+For a specific release, append `@version` to the package name.
+
+#### From npm
+
+```sh
+openclaw plugins install npm:carapace-m365 --force
+```
+
+Add `--pin` to lock the exact npm version.
+
+#### From a local clone
+
+Use this for development or unreleased changes. If you already built the
+clone in step 2, run only the last command from its parent directory.
+
+```sh
+git clone https://github.com/JeffSteinbok/carapace-m365.git
+cd carapace-m365
+npm ci
+npm run build
+cd ..
+openclaw plugins install ./carapace-m365 --link --force
+```
+
+#### Configure the plugin and restart the gateway
+
+Add the following to your OpenClaw configuration.
 For more than one mailbox or identity, see [Multiple broker accounts](#multiple-broker-accounts).
 
 ```json
@@ -259,6 +291,10 @@ For more than one mailbox or identity, see [Multiple broker accounts](#multiple-
 
 If only `tokenBrokerSecret` is configured, the URL defaults to
 `http://127.0.0.1:18790/token`. Non-loopback broker URLs must use HTTPS.
+
+```sh
+openclaw gateway restart
+```
 
 ### Direct mode
 

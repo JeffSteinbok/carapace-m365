@@ -1,9 +1,12 @@
 # 🐚 📧 📅 ✅ 📁 Carapace Microsoft 365
 
-[![npm](https://img.shields.io/npm/v/carapace-m365?style=flat&logo=npm)](https://www.npmjs.com/package/carapace-m365) [![ClawHub](https://img.shields.io/badge/ClawHub-catalog-blue?style=flat)](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365) [![CI](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml) [![Release](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml)
+[![npm](https://img.shields.io/npm/v/carapace-m365?style=flat&logo=npm)](https://www.npmjs.com/package/carapace-m365) [![ClawHub](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fclawhub.ai%2Fapi%2Fv1%2Fpackages%2Fcarapace-m365&query=%24.package.latestVersion&label=ClawHub&color=blue&style=flat)](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365) [![CI](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml) [![Release](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml)
 
 Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 `carapace-m365` package (plugin ID `m365`).
+
+> [!WARNING]
+> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/README.md#upgrading-from-17-to-20).
 
 ## Key features
 
@@ -15,9 +18,6 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 - Use the token broker to refresh credentials and receive Inbox notifications through webhooks.
 - Limit Microsoft Graph permissions and require approval for sensitive actions.
 - Preview tool renames with the [VS Code migration agent](migration/README.md#upgrading-from-17-to-20).
-
-> [!WARNING]
-> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/README.md#upgrading-from-17-to-20).
 
 ## Contents
 

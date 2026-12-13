@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a problem with the Microsoft 365 plugin or token broker.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public. Never paste tokens, emails, email addresses or other secrets.**
+        Use sample data and redact logs. For vulnerabilities, see [SECURITY.md](https://github.com/JeffSteinbok/carapace-m365/blob/main/SECURITY.md).
+  - type: input
+    id: plugin-version
+    attributes:
+      label: carapace-m365 version
+    validations:
+      required: true
+  - type: input
+    id: openclaw-version
+    attributes:
+      label: OpenClaw version
+    validations:
+      required: true
+  - type: dropdown
+    id: account
+    attributes:
+      label: Microsoft account type
+      options:
+        - Personal
+        - Work or school
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Authentication mode
+      options:
+        - Token broker
+        - Direct
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Affected tool or component
+      placeholder: m365_mail_read
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the steps to reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      description: Include only relevant lines after removing secrets and personal data.
+      render: text

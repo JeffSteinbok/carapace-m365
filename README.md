@@ -1,6 +1,6 @@
 # 🐚 📧 📅 ✅ 📁 Carapace Microsoft 365
 
-[![npm](https://img.shields.io/npm/v/carapace-m365?style=flat&logo=npm)](https://www.npmjs.com/package/carapace-m365) [![ClawHub](https://img.shields.io/badge/ClawHub-catalog-blue?style=flat)](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365) [![CI](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml) [![Release](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml) [![Publish](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/publish.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/publish.yml)
+[![npm](https://img.shields.io/npm/v/carapace-m365?style=flat&logo=npm)](https://www.npmjs.com/package/carapace-m365) [![ClawHub](https://img.shields.io/badge/ClawHub-catalog-blue?style=flat)](https://clawhub.ai/jeffsteinbok/plugins/carapace-m365) [![CI](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/ci.yml) [![Release](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml/badge.svg)](https://github.com/JeffSteinbok/carapace-m365/actions/workflows/release.yml)
 
 Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 `carapace-m365` package (plugin ID `m365`).

@@ -1,0 +1,53 @@
+import { readFileSync } from "node:fs";
+import { expect, it, vi } from "vitest";
+import { createEntry, TOOL_REQUIRED_FEATURE } from "../src/index.js";
+import { M365_FEATURES, parseM365Features } from "@carapace/m365-graph-auth";
+import v2 from "../migration/v2.json";
+import previous from "./fixtures/registry-1.7.json";
+
+// Captured through createEntry().register() at 1f32e59, once with defaults
+// and once per 1.7 feature. Keep this independent of the migration table.
+function registered(features?: string[]) {
+  const names: string[] = [];
+  createEntry().register({
+    pluginConfig: features ? { features } : {},
+    registerTool(_tool, opts) { names.push(opts!.name!); },
+  });
+  return names.sort();
+}
+
+it("maps the actual 1.7 registry bijectively onto the manifest, policy and full 2.0 registry", () => {
+  const old = [...new Set(Object.values(previous).flat())].sort();
+  const names = Object.values(v2.tools).sort();
+  expect(old).toHaveLength(43);
+  expect(Object.keys(v2.tools).sort()).toEqual(old);
+  expect(new Set(names).size).toBe(43);
+  expect(names.every(name => /^m365_(mail|calendars|files|tasks|mailbox_rules)_[a-z_]+$/.test(name))).toBe(true);
+  expect(Object.keys(TOOL_REQUIRED_FEATURE).sort()).toEqual(names);
+  expect(createEntry().contracts?.tools.slice().sort()).toEqual(names);
+  expect(registered([...M365_FEATURES])).toEqual(names);
+  expect(registered([])).toEqual([]);
+  const readme = readFileSync("README.md", "utf8");
+  for (const name of names) expect(readme).toContain("`" + name + "`");
+});
+
+it("preserves the default and each individual capability without accepting old spellings", () => {
+  vi.stubEnv("M365_FEATURES", "");
+  try {
+    expect(Object.values(v2.features).sort()).toEqual([...M365_FEATURES].sort());
+    expect(M365_FEATURES).toHaveLength(11);
+    for (const [key, oldNames] of Object.entries(previous)) {
+      const feature = v2.features[key as keyof typeof v2.features];
+      if (key !== "default") {
+        expect(() => parseM365Features([key])).toThrow(/Unknown/);
+        expect(() => registered([key])).toThrow(/Unknown/);
+        expect(parseM365Features([feature.toLowerCase()])).toEqual([feature]);
+      }
+      expect(registered(feature ? [feature] : undefined)).toEqual(
+        oldNames.map(name => v2.tools[name as keyof typeof v2.tools]).sort(),
+      );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

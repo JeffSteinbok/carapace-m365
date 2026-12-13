@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0 (2026-12-12)
+
+- Rename all 43 tools under `m365_` and use Graph spelling for all 11 feature selectors. Previous names no longer work.
+- Add a [migration agent](.github/agents/m365-migrate.agent.md), offline preview and rollback for coordinated plugin, broker and consumer upgrades.
+
 ## 1.7.1 (unreleased)
 
 - **Breaking change for local transfers.** Local transfers are disabled by default. Migrate from workspace paths and `localFileRoots` to [private per-account directories and host-issued references](README.md#local-file-transfers).

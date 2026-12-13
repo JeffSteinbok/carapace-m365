@@ -138,126 +138,126 @@ describe("plugin entry", () => {
   it("keeps every possible tool in the manifest contract", async () => {
     const { entry } = await loadPlugin();
     expect(entry.contracts?.tools.sort()).toEqual([
-      "onedrive_create_folder",
-      "onedrive_delete",
-      "onedrive_download",
-      "onedrive_list",
-      "onedrive_metadata",
-      "onedrive_move",
-      "onedrive_read",
-      "onedrive_search",
-      "onedrive_upload",
-      "outlook_calendar_fetch",
-      "outlook_complete_task",
-      "outlook_create_event",
-      "outlook_create_task",
-      "outlook_delete",
-      "outlook_delete_event",
-      "outlook_delete_task",
-      "outlook_flag",
-      "outlook_folders",
-      "outlook_forward",
-      "outlook_inbox",
-      "outlook_inbox_rules_create",
-      "outlook_inbox_rules_delete",
-      "outlook_inbox_rules_disable",
-      "outlook_inbox_rules_enable",
-      "outlook_inbox_rules_get",
-      "outlook_inbox_rules_list",
-      "outlook_inbox_rules_update",
-      "outlook_label",
-      "outlook_mark",
-      "outlook_meeting",
-      "outlook_move",
-      "outlook_query_events",
-      "outlook_read",
-      "outlook_reply",
-      "outlook_save_attachments",
-      "outlook_save_draft",
-      "outlook_search",
-      "outlook_search_store",
-      "outlook_send",
-      "outlook_task_lists",
-      "outlook_tasks",
-      "outlook_update_event",
-      "outlook_update_task",
+      "m365_calendars_create_event",
+      "m365_calendars_create_meeting",
+      "m365_calendars_delete_event",
+      "m365_calendars_fetch",
+      "m365_calendars_query_events",
+      "m365_calendars_update_event",
+      "m365_files_create_folder",
+      "m365_files_delete",
+      "m365_files_download",
+      "m365_files_list",
+      "m365_files_metadata",
+      "m365_files_move",
+      "m365_files_read",
+      "m365_files_search",
+      "m365_files_upload",
+      "m365_mail_delete",
+      "m365_mail_flag",
+      "m365_mail_forward",
+      "m365_mail_label",
+      "m365_mail_list_inbox",
+      "m365_mail_manage_folders",
+      "m365_mail_mark",
+      "m365_mail_move",
+      "m365_mail_read",
+      "m365_mail_reply",
+      "m365_mail_save_attachments",
+      "m365_mail_save_draft",
+      "m365_mail_search",
+      "m365_mail_search_store",
+      "m365_mail_send",
+      "m365_mailbox_rules_create",
+      "m365_mailbox_rules_delete",
+      "m365_mailbox_rules_disable",
+      "m365_mailbox_rules_enable",
+      "m365_mailbox_rules_get",
+      "m365_mailbox_rules_list",
+      "m365_mailbox_rules_update",
+      "m365_tasks_complete",
+      "m365_tasks_create",
+      "m365_tasks_delete",
+      "m365_tasks_list",
+      "m365_tasks_list_task_lists",
+      "m365_tasks_update",
     ]);
   });
 
   it("preserves Outlook defaults while hiding OneDrive tools", async () => {
     const { api } = await loadPlugin();
     expect(Object.keys(api.tools).sort()).toEqual([
-      "outlook_calendar_fetch",
-      "outlook_complete_task",
-      "outlook_create_event",
-      "outlook_create_task",
-      "outlook_delete",
-      "outlook_delete_event",
-      "outlook_delete_task",
-      "outlook_flag",
-      "outlook_folders",
-      "outlook_forward",
-      "outlook_inbox",
-      "outlook_label",
-      "outlook_mark",
-      "outlook_meeting",
-      "outlook_move",
-      "outlook_query_events",
-      "outlook_read",
-      "outlook_reply",
-      "outlook_save_attachments",
-      "outlook_save_draft",
-      "outlook_search",
-      "outlook_search_store",
-      "outlook_send",
-      "outlook_task_lists",
-      "outlook_tasks",
-      "outlook_update_event",
-      "outlook_update_task",
+      "m365_calendars_create_event",
+      "m365_calendars_create_meeting",
+      "m365_calendars_delete_event",
+      "m365_calendars_fetch",
+      "m365_calendars_query_events",
+      "m365_calendars_update_event",
+      "m365_mail_delete",
+      "m365_mail_flag",
+      "m365_mail_forward",
+      "m365_mail_label",
+      "m365_mail_list_inbox",
+      "m365_mail_manage_folders",
+      "m365_mail_mark",
+      "m365_mail_move",
+      "m365_mail_read",
+      "m365_mail_reply",
+      "m365_mail_save_attachments",
+      "m365_mail_save_draft",
+      "m365_mail_search",
+      "m365_mail_search_store",
+      "m365_mail_send",
+      "m365_tasks_complete",
+      "m365_tasks_create",
+      "m365_tasks_delete",
+      "m365_tasks_list",
+      "m365_tasks_list_task_lists",
+      "m365_tasks_update",
     ]);
   });
 
   it("registers only read tools for a read-only feature", async () => {
-    const { api } = await loadPlugin({ features: ["onedrive-read"] });
+    const { api } = await loadPlugin({ features: ["Files.Read"] });
     expect(Object.keys(api.tools).sort()).toEqual([
-      "onedrive_download",
-      "onedrive_list",
-      "onedrive_metadata",
-      "onedrive_read",
-      "onedrive_search",
+      "m365_files_download",
+      "m365_files_list",
+      "m365_files_metadata",
+      "m365_files_read",
+      "m365_files_search",
     ]);
   });
 
   it("registers read and write tools when a write feature is selected", async () => {
-    const { api } = await loadPlugin({ features: ["onedrive-write"] });
+    const { api } = await loadPlugin({ features: ["Files.ReadWrite"] });
     expect(Object.keys(api.tools).sort()).toEqual([
-      "onedrive_create_folder",
-      "onedrive_delete",
-      "onedrive_download",
-      "onedrive_list",
-      "onedrive_metadata",
-      "onedrive_move",
-      "onedrive_read",
-      "onedrive_search",
-      "onedrive_upload",
+      "m365_files_create_folder",
+      "m365_files_delete",
+      "m365_files_download",
+      "m365_files_list",
+      "m365_files_metadata",
+      "m365_files_move",
+      "m365_files_read",
+      "m365_files_search",
+      "m365_files_upload",
     ]);
   });
 
-  it("does not let mail-send expose unrelated Outlook tools", async () => {
-    const { api } = await loadPlugin({ features: ["mail-send"] });
+  it("does not let Mail.Send expose unrelated Outlook tools", async () => {
+    const { api } = await loadPlugin({ features: ["Mail.Send"] });
     expect(Object.keys(api.tools).sort()).toEqual([
-      "outlook_forward",
-      "outlook_reply",
-      "outlook_send",
+      "m365_mail_forward",
+      "m365_mail_reply",
+      "m365_mail_send",
     ]);
   });
 
   it("uses M365_FEATURES and rejects unknown feature names", async () => {
-    process.env.M365_FEATURES = "tasks-read";
+    process.env.M365_FEATURES = "Tasks.Read";
     const { api } = await loadPlugin();
     expect(Object.keys(api.tools).sort()).toEqual([
-      "outlook_task_lists",
-      "outlook_tasks",
+      "m365_tasks_list",
+      "m365_tasks_list_task_lists",
     ]);
     await expect(loadPlugin({ features: ["unknown"] })).rejects.toThrow(
       "Unknown Microsoft 365 feature(s): unknown",
@@ -266,14 +266,14 @@ describe("plugin entry", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Mail: outlook_inbox
+// Mail: m365_mail_list_inbox
 // ---------------------------------------------------------------------------
 
-describe("outlook_inbox", () => {
+describe("m365_mail_list_inbox", () => {
   it("returns error when credentials missing", async () => {
     delete process.env.M365_REFRESH_TOKEN;
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_inbox"].execute("id", {}));
+    const data = resultText(await api.tools["m365_mail_list_inbox"].execute("id", {}));
     expect(data).toHaveProperty("error");
     process.env.M365_REFRESH_TOKEN = "rtoken-restored";
   });
@@ -281,7 +281,7 @@ describe("outlook_inbox", () => {
   it("returns inbox messages", async () => {
     mockHttpsSeq([TOKEN, 200], [MESSAGES, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_inbox"].execute("id", { limit: 10 })) as Record<string, unknown>;
+    const data = resultText(await api.tools["m365_mail_list_inbox"].execute("id", { limit: 10 })) as Record<string, unknown>;
     expect(data.count).toBe(2);
     expect((data.messages as Array<Record<string, unknown>>)[0].subject).toBe("Hello");
   });
@@ -291,7 +291,7 @@ describe("outlook_inbox", () => {
     const splitAt = body.indexOf(Buffer.from("á")) + 1;
     mockHttpsSeq([TOKEN, 200], [[body.subarray(0, splitAt), body.subarray(splitAt)], 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_inbox"].execute("id", {}));
+    const data = resultText(await api.tools["m365_mail_list_inbox"].execute("id", {}));
     expect(data.messages[0].subject).toBe("Olá");
   });
 
@@ -305,7 +305,7 @@ describe("outlook_inbox", () => {
     const spy = mockHttpsSeq([TOKEN, 200], [MESSAGES, 200]);
 
     const { api } = await loadPlugin();
-    await api.tools["outlook_inbox"].execute("id", {});
+    await api.tools["m365_mail_list_inbox"].execute("id", {});
 
     const tokenRequest = spy.mock.results[0]?.value as {
       write: ReturnType<typeof vi.fn>;
@@ -329,7 +329,7 @@ describe("outlook_inbox", () => {
     ], [MESSAGES, 200]);
 
     const { api } = await loadPlugin();
-    await api.tools["outlook_inbox"].execute("id", {});
+    await api.tools["m365_mail_list_inbox"].execute("id", {});
 
     expect(JSON.parse(readFileSync(directTokenStatePath, "utf8"))).toEqual({
       refreshToken: "rotated-refresh",
@@ -346,7 +346,7 @@ describe("outlook_inbox", () => {
 
     const { api } = await loadPlugin();
     const data = resultText(
-      await api.tools["outlook_inbox"].execute("id", {}),
+      await api.tools["m365_mail_list_inbox"].execute("id", {}),
     ) as Record<string, unknown>;
 
     expect(data.count).toBe(2);
@@ -356,16 +356,16 @@ describe("outlook_inbox", () => {
   it("surfaces HTTP errors", async () => {
     mockHttpsSeq([TOKEN, 200], ["Forbidden", 403]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_inbox"].execute("id", {}));
+    const data = resultText(await api.tools["m365_mail_list_inbox"].execute("id", {}));
     expect(data).toHaveProperty("error");
   });
 });
 
 // ---------------------------------------------------------------------------
-// Mail: outlook_search
+// Mail: m365_mail_search
 // ---------------------------------------------------------------------------
 
-describe("outlook_search", () => {
+describe("m365_mail_search", () => {
   const endpoint = "https://graph.microsoft.com/v1.0/me/messages";
   const next = endpoint + "?$skiptoken=next";
   const empty = '{"value":[]}';
@@ -373,7 +373,7 @@ describe("outlook_search", () => {
   async function search(params: Record<string, unknown>, ...pages: Array<[string, number]>) {
     const spy = mockHttpsSeq([TOKEN, 200], ...pages);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_search.execute("id", params));
+    const result = resultText(await api.tools.m365_mail_search.execute("id", params));
     const urls = spy.mock.calls.slice(1).map(call => String(call[0]));
     return { result, urls };
   }
@@ -430,7 +430,7 @@ describe("outlook_search", () => {
   ])("rejects invalid arguments %j before authentication", async (params, error) => {
     const spy = mockHttpsSeq();
     const { api } = await loadPlugin();
-    expect(resultText(await api.tools.outlook_search.execute("id", params)).error).toMatch(error);
+    expect(resultText(await api.tools.m365_mail_search.execute("id", params)).error).toMatch(error);
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -488,13 +488,13 @@ describe("outlook_search", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Mail: outlook_read
+// Mail: m365_mail_read
 // ---------------------------------------------------------------------------
 
-describe("outlook_read", () => {
+describe("m365_mail_read", () => {
   it("returns error when message_id missing", async () => {
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_read"].execute("id", {}));
+    const data = resultText(await api.tools["m365_mail_read"].execute("id", {}));
     expect(data).toHaveProperty("error");
   });
 
@@ -507,19 +507,19 @@ describe("outlook_read", () => {
     };
     mockHttpsSeq([TOKEN, 200], [JSON.stringify(msg), 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_read"].execute("id", { message_id: "msg1" })) as Record<string, unknown>;
+    const data = resultText(await api.tools["m365_mail_read"].execute("id", { message_id: "msg1" })) as Record<string, unknown>;
     expect(data.subject).toBe("Hello");
     expect(data.body).toBe("Full body text");
   });
 });
 
 // ---------------------------------------------------------------------------
-// Mail: outlook_send
+// Mail: m365_mail_send
 // ---------------------------------------------------------------------------
 
-describe("outlook_send", () => {
-  it.each(["outlook_send", "outlook_save_draft"])("%s requires account and action specific host approval", async name => {
-    const action = name === "outlook_send" ? "send" : "draft";
+describe("m365_mail_send", () => {
+  it.each(["m365_mail_send", "m365_mail_save_draft"])("%s requires account and action specific host approval", async name => {
+    const action = name === "m365_mail_send" ? "send" : "draft";
     const host = { workspaceDir: resolve("tests", "mail-workspace"), agentId: "test" };
     const root = resolve("tests", "mail-" + action);
     const approvalDirectory = resolve("tests", "mail-approvals");
@@ -543,7 +543,7 @@ describe("outlook_send", () => {
       const excessive = Array.from({ length: 11 }, (_, i) => String(i).padStart(64, "0"));
       expect(resultText(await tool(host).execute("id", { ...params, attachment: excessive })).error)
         .toContain("At most 10");
-      const other = api.tools[action === "send" ? "outlook_save_draft" : "outlook_send"];
+      const other = api.tools[action === "send" ? "m365_mail_save_draft" : "m365_mail_send"];
       expect(resultText(await other(host).execute("id", params)).error).toContain("disabled");
       expect(resultText(await tool.execute("id", params)).error).toContain("agent workspace");
       for (const change of [{ attachment: [source] }, { attachment: ["../outside.txt"] },
@@ -595,13 +595,13 @@ describe("outlook_send", () => {
         const tokenFailed = interruption === "token close";
         const first: MockResponse[] = tokenFailed ? [interrupt] : [[TOKEN, 200], interrupt];
         const spy = mockHttpsSeq(...first, [TOKEN, 200], ['{"id":"recovered"}', 201]);
-        const failed = await api.tools.outlook_send(host).execute("send", {
+        const failed = await api.tools.m365_mail_send(host).execute("send", {
           to, subject: "Test", body: "Test", attachment: [send],
         });
         expect(resultText(failed).error).toContain("Incomplete HTTP response");
         expect(spy).toHaveBeenCalledTimes(first.length);
         expect(spy.mock.results.at(-1)?.value.destroy).not.toHaveBeenCalled();
-        const recovered = await api.tools.outlook_save_draft(host).execute("draft", { to, attachment: [draft] });
+        const recovered = await api.tools.m365_mail_save_draft(host).execute("draft", { to, attachment: [draft] });
         expect(resultText(recovered)).toMatchObject({ ok: true, draft_id: "recovered" });
         const urls = spy.mock.calls.map(([url]) => String(url));
         expect(urls.filter(url => url.endsWith("/me/sendMail"))).toHaveLength(tokenFailed ? 0 : 1);
@@ -614,14 +614,14 @@ describe("outlook_send", () => {
 
   it("returns error when to missing", async () => {
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_send"].execute("id", { subject: "Hi", body: "Test" }));
+    const data = resultText(await api.tools["m365_mail_send"].execute("id", { subject: "Hi", body: "Test" }));
     expect(data).toHaveProperty("error");
   });
 
   it("sends a message and returns success", async () => {
     mockHttpsSeq([TOKEN, 200], ["", 202]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_send"].execute("id", {
+    const data = resultText(await api.tools["m365_mail_send"].execute("id", {
       to: "octo@steinbok.net",
       subject: "Test",
       body: "Hello",
@@ -632,20 +632,20 @@ describe("outlook_send", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Mail: outlook_reply
+// Mail: m365_mail_reply
 // ---------------------------------------------------------------------------
 
-describe("outlook_reply", () => {
+describe("m365_mail_reply", () => {
   it("returns error when message_id missing", async () => {
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_reply"].execute("id", { body: "Thanks" }));
+    const data = resultText(await api.tools["m365_mail_reply"].execute("id", { body: "Thanks" }));
     expect(data).toHaveProperty("error");
   });
 
   it("replies to a message", async () => {
     mockHttpsSeq([TOKEN, 200], ["", 202]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_reply"].execute("id", {
+    const data = resultText(await api.tools["m365_mail_reply"].execute("id", {
       message_id: "msg1",
       body: "Thanks!",
     })) as Record<string, unknown>;
@@ -654,14 +654,14 @@ describe("outlook_reply", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Calendar: outlook_calendar_fetch
+// Calendar: m365_calendars_fetch
 // ---------------------------------------------------------------------------
 
-describe("outlook_calendar_fetch", () => {
+describe("m365_calendars_fetch", () => {
   it("returns error when credentials missing", async () => {
     delete process.env.M365_REFRESH_TOKEN;
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_calendar_fetch"].execute("id", {}));
+    const data = resultText(await api.tools["m365_calendars_fetch"].execute("id", {}));
     expect(data).toHaveProperty("error");
     process.env.M365_REFRESH_TOKEN = "rtoken-restored";
   });
@@ -669,7 +669,7 @@ describe("outlook_calendar_fetch", () => {
   it("returns calendar events", async () => {
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_calendar_fetch"].execute("id", { calendar: "all", days: 7 })) as Record<string, { events: unknown[] }>;
+    const data = resultText(await api.tools["m365_calendars_fetch"].execute("id", { calendar: "all", days: 7 })) as Record<string, { events: unknown[] }>;
     // Returns { personal: { events: [...] }, family: { events: [...] } }
     expect(data.personal).toBeDefined();
     expect(Array.isArray(data.personal.events)).toBe(true);
@@ -681,7 +681,7 @@ describe("outlook_calendar_fetch", () => {
       [JSON.stringify({ value: [], "@odata.nextLink": next }), 200], [EVENTS, 200],
     );
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools.outlook_calendar_fetch.execute("id", {
+    const data = resultText(await api.tools.m365_calendars_fetch.execute("id", {
       calendar: "personal", days_ahead: 14,
     }));
     expect(data.personal.count).toBe(1);
@@ -692,13 +692,13 @@ describe("outlook_calendar_fetch", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Calendar: outlook_create_event
+// Calendar: m365_calendars_create_event
 // ---------------------------------------------------------------------------
 
-describe("outlook_create_event", () => {
+describe("m365_calendars_create_event", () => {
   it("returns error when subject missing", async () => {
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_create_event"].execute("id", { start: "2026-08-01T10:00" }));
+    const data = resultText(await api.tools["m365_calendars_create_event"].execute("id", { start: "2026-08-01T10:00" }));
     expect(data).toHaveProperty("error");
   });
 
@@ -706,7 +706,7 @@ describe("outlook_create_event", () => {
     const created = { id: "evt-new", subject: "New Event", start: { dateTime: "2026-08-01T17:00:00Z", timeZone: "UTC" }, end: { dateTime: "2026-08-01T18:00:00Z", timeZone: "UTC" }, webLink: "" };
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify(created), 201]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_create_event"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_create_event"].execute("id", {
       subject: "New Event",
       start: "2026-08-01T10:00",
     })) as Record<string, unknown>;
@@ -716,13 +716,13 @@ describe("outlook_create_event", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Calendar: outlook_meeting
+// Calendar: m365_calendars_create_meeting
 // ---------------------------------------------------------------------------
 
-describe("outlook_meeting", () => {
+describe("m365_calendars_create_meeting", () => {
   it("returns error when subject missing", async () => {
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_meeting"].execute("id", { to: "a@b.com", start: "2026-08-01T10:00" }));
+    const data = resultText(await api.tools["m365_calendars_create_meeting"].execute("id", { to: "a@b.com", start: "2026-08-01T10:00" }));
     expect(data).toHaveProperty("error");
   });
 
@@ -735,7 +735,7 @@ describe("outlook_meeting", () => {
     });
     mockHttpsSeq([TOKEN, 200], [CREATED, 201]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_meeting"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_create_meeting"].execute("id", {
       to: "jeff@steinbok.net",
       subject: "Team Sync",
       start: "2026-08-01T10:00",
@@ -756,7 +756,7 @@ describe("all-day and free/busy", () => {
   it("creates an all-day event on midnight boundaries with an exclusive end", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify({ id: "e1", subject: "Move-In" }), 201]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_create_event"].execute("id", {
+    await api.tools["m365_calendars_create_event"].execute("id", {
       subject: "Move-In", start: "2027-09-19", is_all_day: true, calendar: "family",
     });
     const body = lastBody(spy);
@@ -771,7 +771,7 @@ describe("all-day and free/busy", () => {
   it("treats all-day end as the last day covered", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify({ id: "e1" }), 201]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_create_event"].execute("id", {
+    await api.tools["m365_calendars_create_event"].execute("id", {
       subject: "Orientation", start: "2027-09-19", end: "2027-09-21", is_all_day: true,
     });
     const body = lastBody(spy);
@@ -782,7 +782,7 @@ describe("all-day and free/busy", () => {
   it("honours an explicit show_as on an all-day event", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify({ id: "e1" }), 201]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_create_event"].execute("id", {
+    await api.tools["m365_calendars_create_event"].execute("id", {
       subject: "Conference", start: "2027-09-19", is_all_day: true, show_as: "oof",
     });
     expect(lastBody(spy).showAs).toBe("oof");
@@ -791,7 +791,7 @@ describe("all-day and free/busy", () => {
   it("sets free/busy without cancelling the event", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_update_event"].execute("id", { event_id: "e1", show_as: "free" });
+    await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", show_as: "free" });
     const body = lastBody(spy);
     expect(body.showAs).toBe("free");
     expect(body.isCancelled).toBeUndefined();
@@ -802,7 +802,7 @@ describe("all-day and free/busy", () => {
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-23T00:00:00" } });
     const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_update_event"].execute("id", { event_id: "e1", is_all_day: true });
+    await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
     const req = spy.mock.results.at(-1)?.value as { write: { mock: { calls: unknown[][] } } };
     const body = JSON.parse(String(req.write.mock.calls.at(-1)?.[0]));
     expect(body.start.dateTime).toBe("2027-09-19T00:00:00");
@@ -815,7 +815,7 @@ describe("all-day and free/busy", () => {
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-23T00:00:00" } });
     const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_update_event"].execute("id", { event_id: "e1", is_all_day: true });
+    await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
     const readOpts = spy.mock.calls[1]?.[1] as { headers: Record<string, string> };
     expect(readOpts.headers.Prefer).toBe('outlook.timezone="America/Los_Angeles"');
   });
@@ -824,7 +824,7 @@ describe("all-day and free/busy", () => {
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-20T00:00:00" } });
     const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_update_event"].execute("id", { event_id: "e1", is_all_day: true });
+    await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
     const body = lastBody(spy);
     expect(body.isAllDay).toBe(true);
     expect(body.start.dateTime).toBe("2027-09-19T00:00:00");
@@ -834,24 +834,24 @@ describe("all-day and free/busy", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Calendar: outlook_query_events
+// Calendar: m365_calendars_query_events
 // ---------------------------------------------------------------------------
 
-describe("outlook_query_events", () => {
+describe("m365_calendars_query_events", () => {
   it("returns events matching text filter", async () => {
     // Mock order matters: token, then the /me/events response. (This previously
     // fed the calendar-folder list in as events, so the text filter "passed"
     // on two "No subject" entries.)
     mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", { text: "Standup" })) as { count: number };
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", { text: "Standup" })) as { count: number };
     expect(data.count).toBeGreaterThan(0);
   });
 
   it("excludes events that do not match the text filter", async () => {
     mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", { text: "Nonexistent" })) as { count: number };
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", { text: "Nonexistent" })) as { count: number };
     expect(data.count).toBe(0);
   });
 
@@ -883,7 +883,7 @@ describe("outlook_query_events", () => {
     fixture.value[0].sensitivity = "private";
     const httpsRequest = mockHttpsSeq([TOKEN, 200], [JSON.stringify(fixture), 200]);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const result = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-03", before: "2026-05-03",
     }));
     expect(decodeURIComponent(String(httpsRequest.mock.calls.at(-1)?.[0]))).toContain("body,sensitivity");
@@ -893,7 +893,7 @@ describe("outlook_query_events", () => {
   it("queries a date range via calendarView with an inclusive end day", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-01", before: "2026-05-03",
     })) as { start_date: string; end_date: string; count: number };
 
@@ -911,7 +911,7 @@ describe("outlook_query_events", () => {
   it("treats after === before as a single-day query", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_query_events"].execute("id", { after: "2026-05-03", before: "2026-05-03" });
+    await api.tools["m365_calendars_query_events"].execute("id", { after: "2026-05-03", before: "2026-05-03" });
     const url = decodeURIComponent(String(spy.mock.calls.at(-1)?.[0]));
     expect(url).toContain("startDateTime=2026-05-03T00:00:00-07:00");
     expect(url).toContain("endDateTime=2026-05-04T00:00:00-07:00");
@@ -920,7 +920,7 @@ describe("outlook_query_events", () => {
   it("requests results in the calendar timezone", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_query_events"].execute("id", { after: "2026-05-01" });
+    await api.tools["m365_calendars_query_events"].execute("id", { after: "2026-05-01" });
     const opts = spy.mock.calls.at(-1)?.[1] as { headers: Record<string, string> };
     expect(opts.headers.Prefer).toBe('outlook.timezone="America/Los_Angeles"');
   });
@@ -928,14 +928,14 @@ describe("outlook_query_events", () => {
   it("still uses /me/events when no date bounds are given", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    await api.tools["outlook_query_events"].execute("id", { text: "Standup" });
+    await api.tools["m365_calendars_query_events"].execute("id", { text: "Standup" });
     expect(String(spy.mock.calls.at(-1)?.[0])).toContain("/me/events");
   });
 
   it("queries a named calendar by resolving its id", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       calendar: "family", after: "2027-09-01", before: "2027-09-30",
     })) as { calendar: string; count: number };
 
@@ -956,7 +956,7 @@ describe("outlook_query_events", () => {
       [JSON.stringify({ value: [], "@odata.nextLink": next }), 200], [EVENTS, 200],
     );
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       calendar: "family", after: "2026-01-01", before: "2027-02-28",
     })) as { count: number };
     const first = decodeURIComponent(String(spy.mock.calls.at(-2)?.[0]));
@@ -976,7 +976,7 @@ describe("outlook_query_events", () => {
       [TOKEN, 200], [calendars, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200],
     );
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", {
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", {
       calendar: "family", after: "2026-01-01", before: "2027-02-28",
     }));
     expect(result.error).toContain("invalid calendar continuation link");
@@ -990,7 +990,7 @@ describe("outlook_query_events", () => {
   ])("rejects an unsafe calendar continuation %s before requesting it", async (next) => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200]);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("invalid calendar continuation link");
     expect(spy).toHaveBeenCalledTimes(2);
   });
@@ -1000,7 +1000,7 @@ describe("outlook_query_events", () => {
     const page = JSON.stringify({ value: [], "@odata.nextLink": next });
     const spy = mockHttpsSeq([TOKEN, 200], [page, 200], [page, 200]);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("repeated a calendar continuation link");
     expect(spy).toHaveBeenCalledTimes(3);
   });
@@ -1012,7 +1012,7 @@ describe("outlook_query_events", () => {
     ]);
     const spy = mockHttpsSeq([TOKEN, 200], ...pages);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("50-page limit");
     expect(spy).toHaveBeenCalledTimes(51);
   });
@@ -1020,7 +1020,7 @@ describe("outlook_query_events", () => {
   it("uses the Pacific offset at each boundary of a DST-spanning range", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    await api.tools.outlook_query_events.execute("id", { after: "2027-03-14", before: "2027-03-14" });
+    await api.tools.m365_calendars_query_events.execute("id", { after: "2027-03-14", before: "2027-03-14" });
     const { searchParams } = new URL(String(spy.mock.calls.at(-1)?.[0]));
     expect(searchParams.get("startDateTime")).toBe("2027-03-14T00:00:00-08:00");
     expect(searchParams.get("endDateTime")).toBe("2027-03-15T00:00:00-07:00");
@@ -1034,7 +1034,7 @@ describe("outlook_query_events", () => {
   ])("rejects invalid date bounds %j without Graph requests", async (args, error) => {
     const spy = mockHttpsSeq();
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", args));
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", args));
     expect(result.error).toContain(error);
     expect(spy).not.toHaveBeenCalled();
   });
@@ -1045,7 +1045,7 @@ describe("outlook_query_events", () => {
   ])("reports calendar page failures with HTTP status %i", async (status, body, error) => {
     mockHttpsSeq([TOKEN, 200], [body, status]);
     const { api } = await loadPlugin();
-    const result = resultText(await api.tools.outlook_query_events.execute("id", { after: "2027-02-01" }));
+    const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain(error);
   });
 
@@ -1053,7 +1053,7 @@ describe("outlook_query_events", () => {
     const unknownCals = JSON.stringify({ value: [{ name: "Work", id: "w-1" }] });
     mockHttpsSeq([TOKEN, 200], [unknownCals, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       calendar: "family", after: "2027-09-01",
     })) as { error: string };
     expect(data.error).toContain("not found");
@@ -1063,7 +1063,7 @@ describe("outlook_query_events", () => {
   it("filters a date-range result by attendee", async () => {
     mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_query_events"].execute("id", {
+    const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-01", before: "2026-05-03", attendee: "nobody@test.com",
     })) as { count: number };
     expect(data.count).toBe(0);
@@ -1071,21 +1071,21 @@ describe("outlook_query_events", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Tasks: outlook_task_lists / outlook_tasks / outlook_create_task
+// Tasks: m365_tasks_list_task_lists / m365_tasks_list / m365_tasks_create
 // ---------------------------------------------------------------------------
 
 describe("outlook tasks", () => {
   it("lists task lists", async () => {
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_task_lists"].execute("id", {})) as { count: number };
+    const data = resultText(await api.tools["m365_tasks_list_task_lists"].execute("id", {})) as { count: number };
     expect(data.count).toBe(2);
   });
 
   it("lists tasks", async () => {
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200], [TASKS, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_tasks"].execute("id", { task_list: "Tasks" })) as { count: number; tasks: Array<Record<string, unknown>> };
+    const data = resultText(await api.tools["m365_tasks_list"].execute("id", { task_list: "Tasks" })) as { count: number; tasks: Array<Record<string, unknown>> };
     expect(data.count).toBe(1);
     expect(data.tasks[0].title).toBe("Pay rent");
   });
@@ -1093,7 +1093,7 @@ describe("outlook tasks", () => {
   it("creates a task", async () => {
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200], [TASK_CREATED, 201]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_create_task"].execute("id", {
+    const data = resultText(await api.tools["m365_tasks_create"].execute("id", {
       title: "Buy milk",
       notes: "Whole milk",
       importance: "high",
@@ -1115,7 +1115,7 @@ describe("outlook tasks", () => {
     });
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200], [updated, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_update_task"].execute("id", {
+    const data = resultText(await api.tools["m365_tasks_update"].execute("id", {
       task_id: "task-1",
       task_list: "Tasks",
       status: "completed",
@@ -1135,7 +1135,7 @@ describe("outlook tasks", () => {
     });
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200], [updated, 200]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_complete_task"].execute("id", {
+    const data = resultText(await api.tools["m365_tasks_complete"].execute("id", {
       task_id: "task-1",
       task_list: "Tasks",
     })) as Record<string, unknown>;
@@ -1145,7 +1145,7 @@ describe("outlook tasks", () => {
   it("deletes a task", async () => {
     mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200], ["", 204]);
     const { api } = await loadPlugin();
-    const data = resultText(await api.tools["outlook_delete_task"].execute("id", {
+    const data = resultText(await api.tools["m365_tasks_delete"].execute("id", {
       task_id: "task-1",
       task_list: "Tasks",
     })) as Record<string, unknown>;

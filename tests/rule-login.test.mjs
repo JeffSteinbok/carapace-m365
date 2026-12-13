@@ -17,10 +17,10 @@ afterEach(() => {
 
 const all = ["Mail.ReadWrite", "Mail.Read", "MailboxSettings.ReadWrite", "MailboxSettings.Read"];
 it.each([
-  ["--features", "mail-write,inbox-rules-write", all],
+  ["--features", "Mail.ReadWrite,MailboxSettings.ReadWrite", all],
   ["--scopes", "MailboxSettings.ReadWrite Mail.ReadWrite", all],
-  ["--features", "mail-write,inbox-rules-write", all.slice(0, -1)],
-  ["--features", "mail-write,inbox-rules-write", all.slice(1)],
+  ["--features", "Mail.ReadWrite,MailboxSettings.ReadWrite", all.slice(0, -1)],
+  ["--features", "Mail.ReadWrite,MailboxSettings.ReadWrite", all.slice(1)],
 ])("checks the entire mocked device grant for %s %s (%j)", async (flag, selection, grants) => {
   vi.resetModules();
   dir = mkdtempSync(join(tmpdir(), "rule-login-"));

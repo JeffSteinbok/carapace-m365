@@ -41,18 +41,23 @@ permissions**, select only the capabilities you intend to use:
 
 | Feature | Capability | Delegated permission |
 |---|---|---|
-| `mail-read` | Read mail and receive inbox webhooks | `Mail.Read` |
-| `mail-write` | Move/flag/manage mail; also enables reads | `Mail.ReadWrite` |
-| `mail-send` | Send/reply/forward | `Mail.Send` |
-| `inbox-rules-read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
-| `inbox-rules-write` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
-| `calendar-read` | Read calendars | `Calendars.Read` |
-| `calendar-write` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
-| `tasks-read` | Read To Do tasks | `Tasks.Read` |
-| `tasks-write` | Modify To Do tasks; also enables reads | `Tasks.ReadWrite` |
-| `onedrive-read` | Read/download OneDrive | `Files.Read` |
-| `onedrive-write` | Modify OneDrive; also enables reads | `Files.ReadWrite` |
+| `Mail.Read` | Read mail and receive inbox webhooks | `Mail.Read` |
+| `Mail.ReadWrite` | Move/flag/manage mail; also enables reads | `Mail.ReadWrite` |
+| `Mail.Send` | Send/reply/forward | `Mail.Send` |
+| `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
+| `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `Calendars.Read` | Read calendars | `Calendars.Read` |
+| `Calendars.ReadWrite` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
+| `Tasks.Read` | Read To Do tasks | `Tasks.Read` |
+| `Tasks.ReadWrite` | Modify To Do tasks; also enables reads | `Tasks.ReadWrite` |
+| `Files.Read` | Read/download OneDrive | `Files.Read` |
+| `Files.ReadWrite` | Modify OneDrive; also enables reads | `Files.ReadWrite` |
 | Login-only | Issue refresh tokens during login | `offline_access` |
+
+Version 2 uses these names for local feature selection. Login requests both
+ReadWrite and Read for each writer. Mail.Send stays independent. Consent
+does not replace per-account tool policy or local authorization. Mailbox
+settings grants apply more broadly than Inbox rules.
 
 Do not add `.All` application permissions. This integration uses delegated
 permissions as the signed-in user.
@@ -66,7 +71,7 @@ Work/school tenant policy may require administrator consent. Personal Microsoft
 accounts usually allow user consent for these delegated permissions.
 
 The default feature list is
-`calendar-write,mail-write,mail-send,tasks-write`. It enables the core
+`Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`. It enables the core
 behavior; OneDrive tools and broker scopes remain disabled until explicitly
 configured.
 
@@ -76,19 +81,19 @@ configured.
 $env:M365_CLIENT_ID = "your-client-id"
 
 # Mail only
-npm run login -- --tenant common --features mail-write,mail-send
+npm run login -- --tenant common --features Mail.ReadWrite,Mail.Send
 
 # Calendar read-only
-npm run login -- --tenant common --features calendar-read
+npm run login -- --tenant common --features Calendars.Read
 
 # OneDrive read-only
-npm run login -- --tenant common --features onedrive-read
+npm run login -- --tenant common --features Files.Read
 
 # Full OneDrive
-npm run login -- --tenant common --features onedrive-write
+npm run login -- --tenant common --features Files.ReadWrite
 
 # Existing Outlook features plus OneDrive
-npm run login -- --tenant common --features calendar-write,mail-write,mail-send,tasks-write,onedrive-write
+npm run login -- --tenant common --features Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite,Files.ReadWrite
 ```
 
 For personal-account-only apps, omit `--tenant common` or use
@@ -99,7 +104,7 @@ The resulting value should normally be owned by the webhook/token broker:
 ```text
 M365_CLIENT_ID=your-client-id
 M365_REFRESH_TOKEN=returned-refresh-token
-M365_FEATURES=calendar-write,mail-write,mail-send,tasks-write
+M365_FEATURES=Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite
 M365_TOKEN_BROKER_SECRET=long-random-bearer-secret
 ```
 
@@ -107,7 +112,7 @@ Use the same list in the plugin:
 
 ```json
 {
-  "features": ["calendar-write", "mail-write", "mail-send", "tasks-write"]
+  "features": ["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"]
 }
 ```
 

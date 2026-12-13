@@ -21,22 +21,22 @@ function response(body: Record<string, unknown>, status = 200): HttpResponse {
 describe("Microsoft 365 feature policy", () => {
   it("strictly normalizes features and preserves the default feature set", () => {
     expect(parseM365Features(undefined)).toEqual(DEFAULT_M365_FEATURES);
-    expect(parseM365Features(" MAIL-READ,mail-read,OneDrive-Write ")).toEqual([
-      "mail-read",
-      "onedrive-write",
+    expect(parseM365Features(" MAIL.READ,Mail.Read,files.readwrite ")).toEqual([
+      "Mail.Read",
+      "Files.ReadWrite",
     ]);
-    expect(() => parseM365Features("mail-read,unknown")).toThrow(
+    expect(() => parseM365Features("Mail.Read,unknown")).toThrow(
       "Unknown Microsoft 365 feature(s): unknown",
     );
-    expect(() => parseM365Features(["mail-read", 42])).toThrow(
+    expect(() => parseM365Features(["Mail.Read", 42])).toThrow(
       "Microsoft 365 features must be strings",
     );
   });
 
   it("applies write-to-read implications when deriving allowed scopes", () => {
-    expect(isM365FeatureEnabled(["mail-write"], "mail-read")).toBe(true);
-    expect(isM365FeatureEnabled(["mail-send"], "mail-read")).toBe(false);
-    expect(deriveAllowedGraphScopes(["calendar-write", "onedrive-write"])).toEqual([
+    expect(isM365FeatureEnabled(["Mail.ReadWrite"], "Mail.Read")).toBe(true);
+    expect(isM365FeatureEnabled(["Mail.Send"], "Mail.Read")).toBe(false);
+    expect(deriveAllowedGraphScopes(["Calendars.ReadWrite", "Files.ReadWrite"])).toEqual([
       "Calendars.ReadWrite",
       "Files.ReadWrite",
       "Calendars.Read",
@@ -46,12 +46,12 @@ describe("Microsoft 365 feature policy", () => {
 
   it("keeps rule scopes opt-in and requests both names only for rule writers", () => {
     expect(deriveAllowedGraphScopes(DEFAULT_M365_FEATURES).join()).not.toContain("MailboxSettings");
-    expect(deriveAllowedGraphScopes(["inbox-rules-read"])).toEqual(["MailboxSettings.Read"]);
-    expect(deriveAllowedGraphScopes(["inbox-rules-write"])).toEqual([
+    expect(deriveAllowedGraphScopes(["MailboxSettings.Read"])).toEqual(["MailboxSettings.Read"]);
+    expect(deriveAllowedGraphScopes(["MailboxSettings.ReadWrite"])).toEqual([
       "MailboxSettings.ReadWrite", "MailboxSettings.Read",
     ]);
     expect(inferM365FeaturesFromScopes(["mailboxsettings.readwrite"])).toEqual({
-      features: ["inbox-rules-write"], unknownScopes: [],
+      features: ["MailboxSettings.ReadWrite"], unknownScopes: [],
     });
   });
 
@@ -61,7 +61,7 @@ describe("Microsoft 365 feature policy", () => {
       "Files.ReadWrite",
       "User.Read",
     ])).toEqual({
-      features: ["mail-read", "onedrive-write"],
+      features: ["Mail.Read", "Files.ReadWrite"],
       unknownScopes: ["User.Read"],
     });
   });

@@ -148,7 +148,7 @@ describe("m365 webhook token broker", () => {
         tokenPath: "/token",
         tokenBrokerSecret: "expected-secret",
         webhookPath: "/m365/webhook",
-        features: ["onedrive-read"],
+        features: ["Files.Read"],
       },
       tokenSource: { getToken },
     });
@@ -459,8 +459,8 @@ describe("multiple broker accounts", () => {
     };
     const first = account("first", true);
     const second = account("second", false);
-    first.context.config.features.push("inbox-rules-write");
-    second.context.config.features.push("inbox-rules-read");
+    first.context.config.features.push("MailboxSettings.ReadWrite");
+    second.context.config.features.push("MailboxSettings.Read");
     const delivery = vi.spyOn(dispatch, "dispatchResults")
       .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
     first.fetchMessage.mockResolvedValueOnce({ id: "fresh", subject: "Test message" });

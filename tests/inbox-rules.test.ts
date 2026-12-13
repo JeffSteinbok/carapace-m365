@@ -12,11 +12,11 @@ const access = {
 };
 const context = { agentId: "main", messageChannel: "test", requesterSenderId: "caller", senderIsOwner: true };
 const config = {
-  features: ["inbox-rules-write"], inboxRuleAccess: access,
+  features: ["MailboxSettings.ReadWrite"], inboxRuleAccess: access,
   tokenBrokerUrl: "http://127.0.0.1:18790/token", tokenBrokerSecret: "default-secret",
 };
 const mapped = {
-  agents: ["other"], features: ["inbox-rules-read"], inboxRuleAccess: { ...access, agent: "other" },
+  agents: ["other"], features: ["MailboxSettings.Read"], inboxRuleAccess: { ...access, agent: "other" },
   tokenBrokerUrl: "http://127.0.0.1:18790/token/partner", tokenBrokerSecret: "other-secret",
 };
 const rule = {
@@ -41,7 +41,7 @@ function setup(pluginConfig: Record<string, unknown> = config) {
   return {
     tools,
     async call(op: string, args: unknown = {}, host: object = context) {
-      const tool = tools["outlook_inbox_rules_" + op](host);
+      const tool = tools["m365_mailbox_rules_" + op](host);
       return (await tool.execute("call", args)).details;
     },
   };
@@ -65,8 +65,8 @@ afterEach(() => {
 
 describe("Inbox rule access", () => {
   it("does not imply mail access or expose writes to a reader", () => {
-    expect(Object.keys(setup({ features: ["inbox-rules-read"] }).tools).sort())
-      .toEqual(["outlook_inbox_rules_get", "outlook_inbox_rules_list"]);
+    expect(Object.keys(setup({ features: ["MailboxSettings.Read"] }).tools).sort())
+      .toEqual(["m365_mailbox_rules_get", "m365_mailbox_rules_list"]);
     expect(Object.keys(setup().tools)).toHaveLength(7);
   });
 

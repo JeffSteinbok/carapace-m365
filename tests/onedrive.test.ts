@@ -22,7 +22,7 @@ const roots = {
 function makeApi(oneDriveDeniedPaths?: string[], localTransfers: object | null = roots) {
   const tools: Record<string, ToolDef> = {};
   return {
-    pluginConfig: { features: ["onedrive-write"], oneDriveDeniedPaths, localTransfers: localTransfers ?? undefined, localFileRoots: [scratch] },
+    pluginConfig: { features: ["Files.ReadWrite"], oneDriveDeniedPaths, localTransfers: localTransfers ?? undefined, localFileRoots: [scratch] },
     registerTool(tool: unknown) {
       tools[(tool as ToolDef).name] = tool as ToolDef;
     },
@@ -124,8 +124,8 @@ describe("OneDrive tools", () => {
     );
     const tools = await loadTools();
 
-    const listed = resultText(await tools.onedrive_list.execute("id", {}));
-    const searched = resultText(await tools.onedrive_search.execute("id", { query: "Report" }));
+    const listed = resultText(await tools.m365_files_list.execute("id", {}));
+    const searched = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
 
     expect(listed.count).toBe(1);
     expect(searched.count).toBe(1);
@@ -138,7 +138,7 @@ describe("OneDrive tools", () => {
   it("gets metadata using safe path encoding", async () => {
     const { spy } = mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 200]);
     const tools = await loadTools();
-    const metadata = resultText(await tools.onedrive_metadata.execute("id", {
+    const metadata = resultText(await tools.m365_files_metadata.execute("id", {
       path: "Work Plans/Report #1.txt",
     }));
 
@@ -149,10 +149,10 @@ describe("OneDrive tools", () => {
   it("requires separate local permission even with cloud features and legacy roots", async () => {
     const tools = await loadTools(undefined, null);
     const { spy } = mockHttpsSeq();
-    expect(resultText(await tools.onedrive_download(host).execute("id", {
+    expect(resultText(await tools.m365_files_download(host).execute("id", {
       item_id: ITEM.id, output_path: "saved.txt",
     })).error).toContain("disabled");
-    expect(resultText(await tools.onedrive_upload(host).execute("id", {
+    expect(resultText(await tools.m365_files_upload(host).execute("id", {
       local_path: join(host.workspaceDir, "source.txt"),
     })).error).toContain("disabled");
     expect(spy).not.toHaveBeenCalled();
@@ -164,7 +164,7 @@ describe("OneDrive tools", () => {
     const tools = await loadTools();
     const { spy } = mockHttpsSeq();
     for (const overwrite of [false, true]) {
-      const refused = resultText(await tools.onedrive_download(host).execute("id", {
+      const refused = resultText(await tools.m365_files_download(host).execute("id", {
         item_id: ITEM.id, output_path: "download.txt", overwrite,
       }));
       expect(refused.error).toContain(overwrite ? "disabled" : "already exists");
@@ -185,9 +185,9 @@ describe("OneDrive tools", () => {
       outside, join(roots.downloadRoot, "new.txt"), "../new.txt", ".hidden", "linked-dir/outside.txt",
       "linked-file", "hardlinked-file", "missing/new.txt", "C:/config", "a\\b", "file:stream",
     ]) {
-      expect(resultText(await tools.onedrive_download(host).execute("id", { item_id: ITEM.id, output_path })).error).toBeTruthy();
+      expect(resultText(await tools.m365_files_download(host).execute("id", { item_id: ITEM.id, output_path })).error).toBeTruthy();
     }
-    expect(resultText(await tools.onedrive_download.execute("id", { item_id: ITEM.id, output_path: "new.txt" })).error)
+    expect(resultText(await tools.m365_files_download.execute("id", { item_id: ITEM.id, output_path: "new.txt" })).error)
       .toContain("agent workspace");
     expect(spy).not.toHaveBeenCalled();
     expect(readFileSync(outside, "utf8")).toBe("original");
@@ -202,7 +202,7 @@ describe("OneDrive tools", () => {
       destination: { parent_id: "", parent_path: "Documents", name: "upload.txt", overwrite: false },
     });
     const { spy, writtenBodies } = mockHttpsSeq([TOKEN, 200], ["{}", 404], [JSON.stringify(ITEM), 201]);
-    const upload = (await loadTools()).onedrive_upload(host);
+    const upload = (await loadTools()).m365_files_upload(host);
     const params = { file_ref, parent_path: "Documents" };
     for (const change of [{ overwrite: true }, { name: "other" }, { parent_path: "Elsewhere" }]) {
       expect(resultText(await upload.execute("id", { ...params, ...change })).error).toContain("reference");
@@ -229,7 +229,7 @@ describe("OneDrive tools", () => {
     });
     const response = status === 200 ? ITEM : { error: { code } };
     const { spy } = mockHttpsSeq([TOKEN, 200], ["{}", 404], [JSON.stringify(response), status]);
-    const upload = (await loadTools()).onedrive_upload(host);
+    const upload = (await loadTools()).m365_files_upload(host);
     const result = resultText(await upload.execute("id", { file_ref, parent_id: "folder" }));
     expect(result.error).toContain(error);
     expect(spy).toHaveBeenCalledTimes(3);
@@ -248,7 +248,7 @@ describe("OneDrive tools", () => {
       destination: { parent_id: "", parent_path: "", name, overwrite: true },
     });
     const { spy } = mockHttpsSeq([TOKEN, 200], [JSON.stringify(ITEM), 200]);
-    const upload = (await loadTools()).onedrive_upload(host);
+    const upload = (await loadTools()).m365_files_upload(host);
     expect(resultText(await upload.execute("id", { file_ref, overwrite: true })).ok).toBe(true);
     expect(spy).toHaveBeenCalledTimes(2);
     expect(new URL(String(spy.mock.calls[1][0])).searchParams.get("@microsoft.graph.conflictBehavior")).toBe("replace");
@@ -256,7 +256,7 @@ describe("OneDrive tools", () => {
 
   it("never accepts raw workspace, media, credential or legacy paths as references", async () => {
     const { spy } = mockHttpsSeq();
-    const upload = (await loadTools()).onedrive_upload(host);
+    const upload = (await loadTools()).m365_files_upload(host);
     for (const file_ref of ["../outside.txt", "link.txt", ".hidden", join(scratch, ".openclaw", "media", "file"),
       join(scratch, ".openclaw", ".env"), join(roots.uploadRoot, "file.txt")]) {
       expect(resultText(await upload.execute("id", { file_ref })).error).toContain("reference");
@@ -276,13 +276,13 @@ describe("OneDrive tools", () => {
     );
     const tools = await loadTools();
 
-    const created = resultText(await tools.onedrive_create_folder.execute("id", { name: "Archive" }));
-    const movedResult = resultText(await tools.onedrive_move.execute("id", {
+    const created = resultText(await tools.m365_files_create_folder.execute("id", { name: "Archive" }));
+    const movedResult = resultText(await tools.m365_files_move.execute("id", {
       item_id: "item-1",
       new_name: "Renamed.txt",
       parent_id: "folder-1",
     }));
-    const deleted = resultText(await tools.onedrive_delete.execute("id", { item_id: "item-1" }));
+    const deleted = resultText(await tools.m365_files_delete.execute("id", { item_id: "item-1" }));
 
     expect(created.ok).toBe(true);
     expect(movedResult.ok).toBe(true);
@@ -292,11 +292,11 @@ describe("OneDrive tools", () => {
 
   it("rejects ambiguous and traversal-style addresses", async () => {
     const tools = await loadTools();
-    const ambiguous = resultText(await tools.onedrive_list.execute("id", {
+    const ambiguous = resultText(await tools.m365_files_list.execute("id", {
       item_id: "item-1",
       path: "Documents",
     }));
-    const unsafe = resultText(await tools.onedrive_metadata.execute("id", {
+    const unsafe = resultText(await tools.m365_files_metadata.execute("id", {
       path: "../Secrets",
     }));
 
@@ -313,7 +313,7 @@ const allowed = () => [json(ITEM), json(ROOT), json(ROOT)];
 const hidden = () => [json(HIDDEN), json(ROOT), json(SECRET), json(ROOT)];
 
 describe("OneDrive exclusion policy", () => {
-  it.each(["onedrive_metadata", "onedrive_read", "onedrive_download", "onedrive_list"])("blocks denied descendants via IDs in %s", async name => {
+  it.each(["m365_files_metadata", "m365_files_read", "m365_files_download", "m365_files_list"])("blocks denied descendants via IDs in %s", async name => {
     const { spy } = mockHttpsSeq([TOKEN, 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
     const result = resultText(await tools[name](host).execute("id", { item_id: "item-1", output_path: "secret.txt" }));
@@ -325,7 +325,7 @@ describe("OneDrive exclusion policy", () => {
   it.each(["/SECRETS/Report.txt", "Secrets\\Report.txt", "%53ecrets/Report.txt", "%2553ecrets/Report.txt", "Secrets/%2e%2e/Public", "Secrets%2fReport.txt"])("blocks normalized or encoded path %s", async path => {
     const { spy } = mockHttpsSeq([TOKEN, 200]);
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools.onedrive_read.execute("id", { path }));
+    const result = resultText(await tools.m365_files_read.execute("id", { path }));
     expect(result.error).toBeTruthy();
     expect(spy.mock.calls).toHaveLength(1);
   });
@@ -339,19 +339,19 @@ describe("OneDrive exclusion policy", () => {
   ])("fails closed for unverifiable metadata %#", async item => {
     mockHttpsSeq([TOKEN, 200], json(item), json(ROOT));
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools.onedrive_metadata.execute("id", { item_id: "item-1" })).error).toBeTruthy();
+    expect(resultText(await tools.m365_files_metadata.execute("id", { item_id: "item-1" })).error).toBeTruthy();
   });
 
   it("detects ancestry cycles", async () => {
     mockHttpsSeq([TOKEN, 200], json({ ...ITEM, parentReference: { id: ITEM.id } }), json(ROOT), json(ITEM));
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).error).toContain("ancestry");
+    expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).error).toContain("ancestry");
   });
 
   it("filters search results using fresh ancestry, never search paths", async () => {
     mockHttpsSeq([TOKEN, 200], json({ value: [HIDDEN, ITEM, { id: "remote", remoteItem: {} }] }), ...hidden(), ...allowed());
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools.onedrive_search.execute("id", { query: "Report" }));
+    const result = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
     expect(result.count).toBe(1);
     expect(result.items).toEqual([expect.objectContaining({ id: ITEM.id })]);
   });
@@ -360,12 +360,12 @@ describe("OneDrive exclusion policy", () => {
     const sibling = { ...ITEM, name: "Secrets-public.txt" };
     mockHttpsSeq([TOKEN, 200], json(ROOT), json(ROOT), json({ value: [HIDDEN, sibling] }), ...hidden(), json(sibling), json(ROOT), json(ROOT));
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools.onedrive_list.execute("id", {}));
+    const result = resultText(await tools.m365_files_list.execute("id", {}));
     expect(result.count).toBe(1);
     expect(result.items).toEqual([expect.objectContaining({ name: sibling.name })]);
   });
 
-  it.each(["onedrive_upload", "onedrive_create_folder", "onedrive_move", "onedrive_delete"])("blocks alternate write route %s before access", async name => {
+  it.each(["m365_files_upload", "m365_files_create_folder", "m365_files_move", "m365_files_delete"])("blocks alternate write route %s before access", async name => {
     const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
     const tools = await loadTools(["Secrets"]);
     expect(resultText(await tools[name].execute("id", { item_id: ITEM.id, new_name: "public.txt", name: "x", local_path: "x" })).error).toContain("writes are disabled");
@@ -375,16 +375,16 @@ describe("OneDrive exclusion policy", () => {
   it("rechecks policy after downloading and refuses a file moved into exclusions", async () => {
     mockHttpsSeq([TOKEN, 200], ...allowed(), ["hello", 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools.onedrive_download(host).execute("id", { item_id: ITEM.id, output_path: "moved.txt" })).error).toContain("denied");
+    expect(resultText(await tools.m365_files_download(host).execute("id", { item_id: ITEM.id, output_path: "moved.txt" })).error).toContain("denied");
     expect(existsSync(join(roots.downloadRoot, "moved.txt"))).toBe(false);
   });
 
   it("supports a root deny and fails closed on malformed policy", async () => {
     mockHttpsSeq([TOKEN, 200], ...allowed());
     const tools = await loadTools(["/"]);
-    expect(resultText(await tools.onedrive_metadata.execute("id", { item_id: ITEM.id })).error).toContain("denied");
+    expect(resultText(await tools.m365_files_metadata.execute("id", { item_id: ITEM.id })).error).toContain("denied");
     const invalid = await loadTools(["../bad"]);
-    expect(resultText(await invalid.onedrive_search.execute("id", { query: "x" })).error).toContain("safe");
+    expect(resultText(await invalid.m365_files_search.execute("id", { query: "x" })).error).toContain("safe");
   });
 });
 
@@ -392,7 +392,7 @@ describe("OneDrive bounded reads and pagination", () => {
   it("reads a bounded text window by path using the resolved ID content route", async () => {
     const { spy } = mockHttpsSeq([TOKEN, 200], json(ITEM), ["hello world", 200]);
     const tools = await loadTools();
-    const result = resultText(await tools.onedrive_read.execute("id", { path: "Report.txt", offset: 1, max_chars: 4 }));
+    const result = resultText(await tools.m365_files_read.execute("id", { path: "Report.txt", offset: 1, max_chars: 4 }));
     expect(result).toMatchObject({ content: "ello", next_offset: 5, total_chars: 11 });
     expect(String(spy.mock.calls[2][0])).toBe("https://graph.microsoft.com/v1.0/me/drive/items/item-1/content");
   });
@@ -400,14 +400,14 @@ describe("OneDrive bounded reads and pagination", () => {
   it("publishes nothing when the response is shorter than the verified size", async () => {
     mockHttpsSeq([TOKEN, 200], json(ITEM), ["short", 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).error).toContain("size changed");
+    expect(resultText(await tools.m365_files_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).error).toContain("size changed");
     expect(existsSync(join(roots.downloadRoot, "path.txt"))).toBe(false);
   });
 
   it("downloads a path through a correctly formed ID content URL", async () => {
     const { spy } = mockHttpsSeq([TOKEN, 200], json({ ...ITEM, size: 5 }), ["hello", 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).ok).toBe(true);
+    expect(resultText(await tools.m365_files_download(host).execute("id", { path: "Report.txt", output_path: "path.txt" })).ok).toBe(true);
     expect(readFileSync(join(roots.downloadRoot, "path.txt"), "utf8")).toBe("hello");
     expect(String(spy.mock.calls[2][0])).toMatch(/items\/item-1\/content$/);
   });
@@ -415,18 +415,18 @@ describe("OneDrive bounded reads and pagination", () => {
   it.each([{ ...ITEM, name: "report.pdf" }, { ...ITEM, size: 1024 * 1024 + 1 }, { ...ITEM, file: undefined, folder: {} }])("rejects unsupported or oversized content before download %#", async item => {
     const { spy } = mockHttpsSeq([TOKEN, 200], json(item));
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).error).toBeTruthy();
+    expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).error).toBeTruthy();
     expect(spy.mock.calls).toHaveLength(2);
   });
 
   it.each([Buffer.from([0xff]), Buffer.from("binary\0data"), Buffer.alloc(1024 * 1024 + 1, 65)])("rejects malformed, binary or over-limit bodies %#", async body => {
     mockHttpsSeq([TOKEN, 200], json(ITEM), [body, 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).error).toBeTruthy();
+    expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).error).toBeTruthy();
   });
 
-  it.each(["onedrive_list", "onedrive_search"])("continues %s with a bound cursor", async name => {
-    const route = name === "onedrive_list" ? "/me/drive/root/children" : "/me/drive/root/search(q='Report')";
+  it.each(["m365_files_list", "m365_files_search"])("continues %s with a bound cursor", async name => {
+    const route = name === "m365_files_list" ? "/me/drive/root/children" : "/me/drive/root/search(q='Report')";
     const next = `https://graph.microsoft.com/v1.0${route}?$skiptoken=abc`;
     const { spy } = mockHttpsSeq([TOKEN, 200], json({ value: [], "@odata.nextLink": next }), json({ value: [ITEM] }));
     const tools = await loadTools();
@@ -445,13 +445,13 @@ describe("OneDrive bounded reads and pagination", () => {
   it.each(["https://evil.test/v1.0/me/drive/root/children", "https://graph.microsoft.com/v1.0/me/messages", "https://graph.microsoft.com/v1.0/me/drive/root/children#fragment"])("rejects unsafe Graph continuation %s", async next => {
     mockHttpsSeq([TOKEN, 200], json({ value: [], "@odata.nextLink": next }));
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_list.execute("id", {})).error).toContain("Unsafe");
+    expect(resultText(await tools.m365_files_list.execute("id", {})).error).toContain("Unsafe");
   });
 
   it("strips authorization on content CDN redirects", async () => {
     const { spy } = mockHttpsSeq([TOKEN, 200], json(ITEM), ["", 302, { location: "https://cdn.example.test/file" }], ["hello", 200]);
     const tools = await loadTools();
-    expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).content).toBe("hello");
+    expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).content).toBe("hello");
     expect((spy.mock.calls[3][1] as { headers: Record<string, string> }).headers.Authorization).toBeUndefined();
   });
 });
@@ -459,15 +459,15 @@ describe("OneDrive bounded reads and pagination", () => {
 it("reads an allowed file with exclusions and verifies ancestry before and after content", async () => {
   mockHttpsSeq([TOKEN, 200], ...allowed(), ["hello", 200], ...allowed());
   const tools = await loadTools(["Secrets"]);
-  expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).content).toBe("hello");
+  expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).content).toBe("hello");
 });
 
 it("rechecks exclusions on subsequent search pages", async () => {
   const next = "https://graph.microsoft.com/v1.0/me/drive/root/search(q='Report')?$skiptoken=next";
   mockHttpsSeq([TOKEN, 200], json({ value: [], "@odata.nextLink": next }), json({ value: [HIDDEN] }), ...hidden());
   const tools = await loadTools(["Secrets"]);
-  const first = resultText(await tools.onedrive_search.execute("id", { query: "Report" }));
-  const second = resultText(await tools.onedrive_search.execute("id", { query: "Report", cursor: first.next_cursor }));
+  const first = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
+  const second = resultText(await tools.m365_files_search.execute("id", { query: "Report", cursor: first.next_cursor }));
   expect(second).toEqual({ count: 0, items: [], next_cursor: null });
 });
 
@@ -475,18 +475,18 @@ it("rejects cursor reuse for a different query, tool or policy", async () => {
   const next = "https://graph.microsoft.com/v1.0/me/drive/root/search(q='Report')?$skiptoken=next";
   const { spy } = mockHttpsSeq([TOKEN, 200], json({ value: [], "@odata.nextLink": next }));
   const tools = await loadTools();
-  const first = resultText(await tools.onedrive_search.execute("id", { query: "Report" }));
-  expect(resultText(await tools.onedrive_search.execute("id", { query: "Other", cursor: first.next_cursor })).error).toContain("cursor");
-  expect(resultText(await tools.onedrive_list.execute("id", { cursor: first.next_cursor })).error).toContain("cursor");
+  const first = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
+  expect(resultText(await tools.m365_files_search.execute("id", { query: "Other", cursor: first.next_cursor })).error).toContain("cursor");
+  expect(resultText(await tools.m365_files_list.execute("id", { cursor: first.next_cursor })).error).toContain("cursor");
   const protectedTools = await loadTools(["Secrets"]);
-  expect(resultText(await protectedTools.onedrive_search.execute("id", { query: "Report", cursor: first.next_cursor })).error).toContain("cursor");
+  expect(resultText(await protectedTools.m365_files_search.execute("id", { query: "Report", cursor: first.next_cursor })).error).toContain("cursor");
   expect(spy.mock.calls).toHaveLength(2);
 });
 
 it("rejects insecure content redirects and does not follow JSON redirects", async () => {
   const { spy } = mockHttpsSeq([TOKEN, 200], json(ITEM), ["", 302, { location: "http://cdn.example.test/file" }], ["", 302, { location: "https://graph.microsoft.com/v1.0/me/messages" }]);
   const tools = await loadTools();
-  expect(resultText(await tools.onedrive_read.execute("id", { item_id: ITEM.id })).error).toContain("Unsafe");
-  expect(resultText(await tools.onedrive_metadata.execute("id", { item_id: ITEM.id })).error).toContain("302");
+  expect(resultText(await tools.m365_files_read.execute("id", { item_id: ITEM.id })).error).toContain("Unsafe");
+  expect(resultText(await tools.m365_files_metadata.execute("id", { item_id: ITEM.id })).error).toContain("302");
   expect(spy.mock.calls).toHaveLength(4);
 });

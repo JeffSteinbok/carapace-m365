@@ -8,6 +8,7 @@ import { basename, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   getDisallowedGraphScopes,
+  isM365FeatureEnabled,
   GraphTokenManager,
   type AccessToken,
 } from "@carapace/m365-graph-auth";
@@ -32,6 +33,7 @@ import {
 } from "./config.js";
 import { GraphClient } from "./graph.js";
 import {
+  type GraphNotificationValue,
   handleNotification,
   handleValidation,
   readBody,
@@ -121,10 +123,10 @@ async function handleTokenRequest(
       token_type: "Bearer",
       expires_in: Math.max(1, Math.floor((token.expiresAt - Date.now()) / 1000)),
     });
-  } catch (error) {
+  } catch {
     json(res, 502, {
       error: "token_request_failed",
-      error_description: (error as Error).message,
+      error_description: "Check broker credentials and account consent.",
     });
   }
 }
@@ -159,7 +161,13 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
     if (account.legacyTokenPath) routes.set(options.config.tokenPath, account);
   }
   return http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
     const broker = accounts ? routes.get(url.pathname) : url.pathname === options.config.tokenPath ? options : undefined;
     if (broker) {
       await handleTokenRequest(req, res, {
@@ -191,17 +199,6 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
       res.end("Webhook pipeline unavailable");
       return;
     }
-    if (!accounts) {
-      const bodyPromise = readBody(req);
-      res.writeHead(202).end();
-      try {
-        await runNotification(await bodyPromise, options);
-      } catch {
-        log("error handling webhook request");
-      }
-      return;
-    }
-
     let body: string;
     try {
       body = await readBody(req);
@@ -209,8 +206,9 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
       res.writeHead(400).end();
       return;
     }
-    const subscriptions = new Map<string, AccountContext | undefined>();
-    for (const account of accounts) {
+    const active = (accounts ?? [options]).filter(account => isM365FeatureEnabled(account.config.features, "Mail.Read"));
+    const subscriptions = new Map<string, ServerOptions | undefined>();
+    for (const account of active) {
       try {
         const id = account.notificationStore?.load().subscriptionId;
         if (id) subscriptions.set(id, subscriptions.has(id) ? undefined : account);
@@ -219,38 +217,30 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
       }
     }
     const notifications = parseNotifications(body);
-    const deliveries = [];
+    // Ignore unauthenticated and stale subscriptions without logging attacker
+    // input or replaying valid deliveries in a mixed batch.
+    res.writeHead(notifications.length ? 202 : 400).end();
+    let ignored = false;
     for (const notification of notifications) {
-      const id = notification.subscriptionId;
-      const account = typeof id === "string" ? subscriptions.get(id) : undefined;
-      if (!account) {
-        const authenticated = accounts.some(({ clientState }) =>
-          clientState !== undefined && clientStateMatches(notification.clientState, clientState));
-        if (authenticated) {
-          log("dropped authenticated Graph notification for an unknown or ambiguous subscription");
-        } else {
-          log("ignored unauthenticated Graph notification with an unknown or ambiguous subscription");
-        }
+      const account = subscriptions.get(notification.subscriptionId ?? "");
+      if (!account?.clientState || !clientStateMatches(notification.clientState, account.clientState)) {
+        ignored = true;
         continue;
       }
-      deliveries.push({ notification, account });
-    }
-    // A batch retry can replay agent handoffs that already started.
-    res.writeHead(notifications.length ? 202 : 400).end();
-    await Promise.all(deliveries.map(async ({ notification, account }) => {
       try {
-        await runNotification(JSON.stringify({ value: [notification] }), account);
+        await runNotification(notification, account);
       } catch {
         account.logger?.("failed to handle Graph notification");
       }
-    }));
+    }
+    if (ignored) log("ignored invalid or stale Graph notifications");
   });
 }
 
-async function runNotification(body: string, options: ServerOptions): Promise<void> {
+async function runNotification(notification: GraphNotificationValue, options: ServerOptions): Promise<void> {
   if (!options.graph || !options.clientState || !options.getPipelineRules || !options.registry
       || !options.notifyChannel || !options.notifyTarget || !options.pipelineWorkspace) return;
-  await handleNotification(body, {
+  await handleNotification([notification], {
     graph: options.graph,
     clientState: options.clientState,
     pipelineRules: options.getPipelineRules(),
@@ -476,6 +466,7 @@ async function createAccountContext(config: ServiceConfig): Promise<AccountConte
     notificationStore: store,
     mailStore,
     checkSubscription() {
+      if (!isM365FeatureEnabled(config.features, "Mail.Read")) return Promise.resolve();
       checking ??= ensureSubscription(graph, store, {
         webhookUrl: config.webhookUrl,
         clientState: config.webhookClientState,

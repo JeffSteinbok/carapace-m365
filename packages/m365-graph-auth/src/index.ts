@@ -1,3 +1,5 @@
+import { retryGraphRead } from "./graph.js";
+export * from "./graph.js";
 import http from "node:http";
 import https from "node:https";
 import { M365_FEATURE_POLICY } from "./feature-policy.js";
@@ -146,6 +148,13 @@ export const nodeHttpRequest: HttpRequest = ({
   req.end();
 });
 
+export function graphRequest(options: HttpRequestOptions) {
+  const send = () => nodeHttpRequest(options);
+  return options.method === "GET"
+    ? retryGraphRead(send, response => response.headers?.["retry-after"])
+    : send();
+}
+
 function parseTokenResponse(response: HttpResponse, source: string): TokenResponse {
   let parsed: TokenResponse;
   try {
@@ -153,13 +162,15 @@ function parseTokenResponse(response: HttpResponse, source: string): TokenRespon
   } catch {
     throw new Error(`${source} returned HTTP ${response.status} with an invalid JSON response`);
   }
-  if (response.status < 200 || response.status >= 300 || parsed.error) {
-    const detail = parsed.error_description
-      ? `${parsed.error ?? "request_failed"} — ${parsed.error_description}`
-      : (parsed.error ?? "request_failed");
+  if (!parsed || response.status < 200 || response.status >= 300 || parsed.error) {
+    const detail = parsed.error === "invalid_grant"
+      ? "invalid_grant — Check consent and sign in again with the intended account."
+      : parsed.error === "scope_not_allowed" || parsed.error === "invalid_scope"
+        ? "Check requested scopes, consent and configured features."
+        : "Check credentials, account and delegated consent.";
     throw new Error(`${source} failed (HTTP ${response.status}): ${detail}`);
   }
-  if (!parsed.access_token) {
+  if (typeof parsed.access_token !== "string" || !parsed.access_token) {
     throw new Error(`${source} returned HTTP ${response.status} without an access_token`);
   }
   return parsed;
@@ -232,6 +243,12 @@ export class GraphTokenManager {
     });
   }
 
+  invalidateAccessToken(rejected: string): void {
+    for (const [key, token] of this.cache) {
+      if (token.accessToken === rejected) this.cache.delete(key);
+    }
+  }
+
   invalidate(scopes?: readonly string[]): void {
     if (!scopes) {
       this.cache.clear();
@@ -262,6 +279,7 @@ export class GraphTokenManager {
     }
     const response = await this.request({
       method: "POST",
+      maxResponseBytes: 1024 * 1024,
       url: validateBrokerUrl(this.options.tokenBrokerUrl ?? DEFAULT_TOKEN_BROKER_URL),
       headers: {
         Authorization: `Bearer ${secret}`,
@@ -290,6 +308,7 @@ export class GraphTokenManager {
     if (this.options.clientSecret) params.client_secret = this.options.clientSecret;
     const response = await this.request({
       method: "POST",
+      maxResponseBytes: 1024 * 1024,
       url: this.options.tokenUrl ?? tokenUrlForTenant(this.options.tenant ?? "consumers"),
       headers: {
         Accept: "application/json",

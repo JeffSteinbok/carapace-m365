@@ -38,6 +38,19 @@ const graph = {
 } as unknown as GraphClient;
 
 describe("OutlookProviderClient", () => {
+
+  it("limits the number and size of downloaded attachments", async () => {
+    const small = { id: "a", name: "../a.jpg", contentBytes: "eA==" };
+    const attachments = Array(21).fill(small);
+    const client = { fetchAttachments: async () => attachments } as unknown as GraphClient;
+    const provider = new OutlookProviderClient(client, () => {});
+    await expect(provider.downloadAttachments(envelope, scratch)).rejects.toThrow("count limit");
+    expect(existsSync(join(scratch, "a.jpg"))).toBe(true);
+    expect(existsSync(join(scratch, "a-21.jpg"))).toBe(false);
+    attachments.splice(0, attachments.length, { ...small, contentBytes: "A".repeat(36 * 1024 * 1024) });
+    await expect(provider.downloadAttachments(envelope, scratch)).rejects.toThrow("size limit");
+  });
+
   it("downloads inline attachments when Graph reports hasAttachments=false", async () => {
     const provider = new OutlookProviderClient(graph, () => {});
     const saved = await provider.downloadAttachments(envelope, scratch, {

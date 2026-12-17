@@ -75,18 +75,18 @@ const CALENDARS = JSON.stringify({ value: [{ name: "Calendar", id: "cal-1" }, { 
 const EVENTS = JSON.stringify({ value: [{ id: "evt1", subject: "Standup", start: { dateTime: "2026-05-03T17:00:00Z" }, end: { dateTime: "2026-05-03T17:30:00Z" } }] });
 
 const accessGroups = {
-  jeff: { type: "message.senders", members: { imessage: ["+14255550100"] } },
+  trusted: { type: "message.senders", members: { imessage: ["+14255550100"] } },
 };
 const ACCESS = {
   calendars: {
     family: { read: ["*"], write: ["*"] },
-    personal: { read: [{ agent: "main" }, { sender: "jeff" }], write: [{ agent: "main" }] },
+    personal: { read: [{ agent: "main" }, { sender: "trusted" }], write: [{ agent: "main" }] },
   },
 };
 
 const main = { agentId: "main" };
 const family = { agentId: "family", config: { accessGroups } };
-const familyJeff = { agentId: "family", messageChannel: "imessage", requesterSenderId: "+14255550100", config: { accessGroups } };
+const familyTrusted = { agentId: "family", messageChannel: "imessage", requesterSenderId: "+14255550100", config: { accessGroups } };
 
 describe("registration", () => {
   it("forwards the tool name through the feature filter", async () => {
@@ -142,7 +142,7 @@ describe("m365_calendars_fetch", () => {
   it("allows by sender group", async () => {
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.m365_calendars_fetch(familyJeff).execute("id", { calendar: "personal" }));
+    const data = text(await tools.m365_calendars_fetch(familyTrusted).execute("id", { calendar: "personal" }));
     expect(data.personal.count).toBe(1);
   });
 
@@ -174,7 +174,7 @@ describe("m365_calendars_query_events", () => {
 describe("writes", () => {
   it("m365_calendars_create_event defaults to personal and requires write", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
-    const data = text(await tools.m365_calendars_create_event(familyJeff).execute("id", { subject: "x", start: "2026-08-01T10:00" }));
+    const data = text(await tools.m365_calendars_create_event(familyTrusted).execute("id", { subject: "x", start: "2026-08-01T10:00" }));
     expect(data.error).toBe('Access denied: agent "family" / sender +14255550100 may not write calendar "personal"');
   });
 
@@ -220,7 +220,8 @@ describe("writes", () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ error: { message: "The specified object was not found in the store." } }), 404]);
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_update_event(main).execute("id", { event_id: "nope", subject: "y" }));
-    expect(data.error).toContain("could not determine the calendar");
+    expect(data.error).toContain("HTTP 404");
+    expect(data.error).not.toContain("nope");
   });
 });
 

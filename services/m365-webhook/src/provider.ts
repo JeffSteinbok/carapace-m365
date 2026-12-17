@@ -98,6 +98,8 @@ export class OutlookProviderClient implements MailProviderClient {
       }
     }
     const attachments = await this.graph.fetchAttachments(envelope.message_id);
+    let remaining = 50 * 1024 * 1024;
+    let count = 0;
     for (const attachment of attachments) {
       if (!attachment.contentBytes) continue;
       const inline = attachment.isInline ?? false;
@@ -106,6 +108,10 @@ export class OutlookProviderClient implements MailProviderClient {
       const contentType = attachment.contentType ?? "application/octet-stream";
       if (options?.content_types
         && !contentTypeAllowed(contentType, options.content_types)) continue;
+      if (++count > 20) throw new Error("Webhook attachment count limit exceeded");
+      const size = Buffer.byteLength(attachment.contentBytes, "base64");
+      if (size > Math.min(remaining, 25 * 1024 * 1024)) throw new Error("Webhook attachment size limit exceeded");
+      remaining -= size;
       const name = basename(attachment.name ?? `attachment-${attachment.id}.bin`);
       const filename = !name || name === "." || name === ".." ? "attachment.bin" : name;
       saved.push(saveUnique(outputDir, filename, Buffer.from(attachment.contentBytes, "base64")));

@@ -34,9 +34,8 @@ async function dispatchCommand(
             resolve("delivered");
             return;
           }
-          const detail = stderr.trim().slice(0, 200) || error.message;
           const timedOut = error.killed ? ` (timed out after ${timeout / 1000}s)` : "";
-          logger(`${description} failed${timedOut}, attempt ${index + 1}/${RETRY_DELAYS_MS.length}: ${detail}`);
+          logger(`${description} failed${timedOut}, attempt ${index + 1}/${RETRY_DELAYS_MS.length}`);
           // The CLI can lose its connection while the Gateway continues an accepted run.
           const connectionRefused = error.code === 1 && !error.killed && !error.signal
             && isAgentGatewayConnectionRefused(stdout)
@@ -60,7 +59,7 @@ export async function deliver(message: string, channel: string, target: string, 
     "delivery",
     logger,
   );
-  logger(`delivered: ${message}`);
+  logger("notification delivered");
 }
 
 /**

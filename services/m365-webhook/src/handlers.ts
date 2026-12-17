@@ -154,7 +154,7 @@ export function clientStateMatches(value: unknown, expected: string): boolean {
 }
 
 export async function handleNotification(
-  body: string,
+  body: string | GraphNotificationValue[],
   options: {
     graph: GraphClient;
     clientState: string;
@@ -173,7 +173,7 @@ export async function handleNotification(
   },
 ): Promise<void> {
   const logger = options.logger ?? log;
-  const notifications = parseNotifications(body, logger);
+  const notifications = typeof body === "string" ? parseNotifications(body, logger) : body;
   const provider = new OutlookProviderClient(options.graph, logger);
   for (const notification of notifications) {
     if (!clientStateMatches(notification.clientState, options.clientState)) {
@@ -181,7 +181,7 @@ export async function handleNotification(
       continue;
     }
     const messageId = notification.resourceData?.id;
-    if (!messageId) {
+    if (typeof messageId !== "string" || !messageId.trim() || messageId === "." || messageId === "..") {
       logger("Graph notification did not include resourceData.id");
       continue;
     }
@@ -222,7 +222,7 @@ export async function handleNotification(
           workspace: options.pipelineWorkspace,
           logger: message => {
             // The runtime's match summary contains the sender and subject.
-            if (!message.startsWith("matched mail rule(s):")) logger(message);
+            if (!/^(matched mail rule\(s\):|prompt_email: handing off|skipped:)/.test(message)) logger(message);
           },
           config: options.runtimeConfig,
         });
@@ -271,7 +271,7 @@ export function readBody(
 export function parseNotifications(body: string, logger = log): GraphNotificationValue[] {
   try {
     const parsed = JSON.parse(body) as GraphNotificationBody | null;
-    if (Array.isArray(parsed?.value)) {
+    if (Array.isArray(parsed?.value) && parsed.value.length <= 1000) {
       return parsed.value.filter((notification) => notification && typeof notification === "object");
     }
   } catch {

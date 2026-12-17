@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -26,8 +27,8 @@ export class StateStore {
     if (!existsSync(this.path)) return {};
     try {
       return JSON.parse(readFileSync(this.path, "utf8")) as M365WebhookState;
-    } catch (error) {
-      throw new Error(`Could not read Microsoft 365 webhook state at ${this.path}: ${error}`);
+    } catch {
+      throw new Error("Could not read Microsoft 365 webhook state. Check file contents and permissions.");
     }
   }
 
@@ -40,10 +41,10 @@ export class StateStore {
   save(state: M365WebhookState): void {
     const directory = dirname(this.path);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.path}.${process.pid}.tmp`;
+    const temporary = `${this.path}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, {
       encoding: "utf8",
-      mode: 0o600,
+      mode: 0o600, flag: "wx",
     });
     try {
       chmodSync(temporary, 0o600);

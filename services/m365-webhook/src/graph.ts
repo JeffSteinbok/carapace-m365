@@ -1,5 +1,4 @@
-import https from "node:https";
-import type { GraphTokenManager } from "@carapace/m365-graph-auth";
+import { graphId, graphError, graphRequest, type GraphTokenManager } from "@carapace/m365-graph-auth";
 import { GRAPH_BASE } from "./config.js";
 
 const MAIL_READ = ["Mail.Read"] as const;
@@ -34,53 +33,6 @@ export interface GraphSubscription {
   clientState: string;
 }
 
-interface GraphResponse {
-  status: number;
-  body: string;
-}
-
-function httpRequest(
-  method: string,
-  url: string,
-  headers: Record<string, string>,
-  body?: string,
-): Promise<GraphResponse> {
-  return new Promise((resolve, reject) => {
-    const req = https.request(url, {
-      method,
-      headers,
-      timeout: 30_000,
-    }, (res) => {
-      res.setEncoding("utf8");
-      let data = "";
-      res.on("data", (chunk: string) => {
-        data += chunk;
-      });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
-    });
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy();
-      reject(new Error("Microsoft Graph request timed out"));
-    });
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
-}
-
-function graphError(operation: string, response: GraphResponse): Error {
-  let detail = response.body.slice(0, 300);
-  try {
-    const parsed = JSON.parse(response.body) as {
-      error?: { code?: string; message?: string };
-    };
-    detail = [parsed.error?.code, parsed.error?.message].filter(Boolean).join(": ");
-  } catch {
-    // Keep the bounded plain-text response.
-  }
-  return new Error(`${operation} failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`);
-}
-
 export class GraphClient {
   constructor(private readonly tokens: GraphTokenManager) {}
 
@@ -89,7 +41,7 @@ export class GraphClient {
       "id,subject,from,receivedDateTime,bodyPreview,body,hasAttachments,internetMessageHeaders";
     return this.requestJson<GraphMessage>(
       "GET",
-      `/me/messages/${encodeURIComponent(messageId)}?$select=${select}`,
+      `/me/messages/${graphId(messageId)}?$select=${select}`,
       undefined,
       "Graph message fetch",
     );
@@ -98,9 +50,10 @@ export class GraphClient {
   async fetchAttachments(messageId: string): Promise<GraphAttachment[]> {
     const response = await this.requestJson<{ value?: GraphAttachment[] }>(
       "GET",
-      `/me/messages/${encodeURIComponent(messageId)}/attachments`,
+      `/me/messages/${graphId(messageId)}/attachments`,
       undefined,
       "Graph attachment fetch",
+      200, 72 * 1024 * 1024, // 50 MiB as base64 plus metadata
     );
     return response.value ?? [];
   }
@@ -131,7 +84,7 @@ export class GraphClient {
   ): Promise<GraphSubscription> {
     return this.requestJson<GraphSubscription>(
       "PATCH",
-      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      `/subscriptions/${graphId(subscriptionId)}`,
       { expirationDateTime },
       "Graph subscription renewal",
     );
@@ -139,17 +92,15 @@ export class GraphClient {
 
   async deleteSubscription(subscriptionId: string): Promise<void> {
     const token = await this.tokens.getAccessToken(MAIL_READ);
-    const response = await httpRequest(
-      "DELETE",
-      `${GRAPH_BASE}/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-    );
+    const response = await graphRequest({
+      method: "DELETE",
+      url: `${GRAPH_BASE}/subscriptions/${graphId(subscriptionId)}`,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      maxResponseBytes: 1024 * 1024,
+    });
     if (response.status === 401) this.tokens.invalidate(MAIL_READ);
     if (response.status !== 204 && response.status !== 404) {
-      throw graphError("Graph subscription deletion", response);
+      throw graphError(response.status, response.body, "Graph subscription deletion");
     }
   }
 
@@ -159,6 +110,7 @@ export class GraphClient {
     body: unknown,
     operation: string,
     expectedStatus = 200,
+    maxResponseBytes = 8 * 1024 * 1024,
   ): Promise<T> {
     const token = await this.tokens.getAccessToken(MAIL_READ);
     const serialized = body === undefined ? undefined : JSON.stringify(body);
@@ -170,16 +122,13 @@ export class GraphClient {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(Buffer.byteLength(serialized));
     }
-    const response = await httpRequest(
-      method,
-      `${GRAPH_BASE}${path}`,
-      headers,
-      serialized,
-    );
+    const response = await graphRequest({
+      method, url: `${GRAPH_BASE}${path}`, headers, body: serialized, maxResponseBytes,
+    });
     if (response.status === 401) this.tokens.invalidate(MAIL_READ);
-    if (response.status !== expectedStatus) throw graphError(operation, response);
+    if (response.status !== expectedStatus) throw graphError(response.status, response.body, operation);
     try {
-      return JSON.parse(response.body) as T;
+      return JSON.parse(response.body.toString("utf8")) as T;
     } catch {
       throw new Error(`${operation} returned invalid JSON`);
     }

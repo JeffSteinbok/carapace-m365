@@ -6,6 +6,7 @@ import {
   inferM365FeaturesFromScopes,
   isM365FeatureEnabled,
   parseM365Features,
+  retryGraphRead,
   type HttpRequest,
   type HttpResponse,
 } from "../src/index.js";
@@ -195,7 +196,7 @@ describe("GraphTokenManager", () => {
   it("surfaces OAuth errors without exposing request credentials", async () => {
     const request = vi.fn<HttpRequest>().mockResolvedValue(response({
       error: "invalid_grant",
-      error_description: "Consent is missing for Files.Read",
+      error_description: "private details refresh-secret client-secret",
     }, 400));
     const manager = new GraphTokenManager({
       clientId: "client",
@@ -205,7 +206,16 @@ describe("GraphTokenManager", () => {
     });
 
     await expect(manager.getAccessToken(["Files.Read"])).rejects.toThrow(
-      "invalid_grant — Consent is missing for Files.Read",
+      /^Microsoft OAuth token refresh failed .*invalid_grant — Check consent and sign in again with the intended account\.$/,
     );
   });
+});
+
+it("retries throttled and transient reads but respects long Retry-After delays", async () => {
+  const read = vi.fn().mockResolvedValueOnce({ status: 429 })
+    .mockResolvedValueOnce({ status: 503 }).mockResolvedValueOnce({ status: 200 });
+  expect((await retryGraphRead(read, () => undefined)).status).toBe(200);
+  const busy = vi.fn().mockResolvedValue({ status: 429 });
+  expect((await retryGraphRead(busy, () => "60")).status).toBe(429);
+  expect(busy).toHaveBeenCalledOnce();
 });

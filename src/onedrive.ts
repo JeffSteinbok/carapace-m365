@@ -1,10 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { prepareLocalDownload, readApprovedFiles } from "./local-file.js";
 import {
-  getGraphAccessToken,
+  getGraphAccessToken, invalidateGraphToken,
   type OutlookConfig,
 } from "./handlers.js";
-import { isM365FeatureEnabled, nodeHttpRequest, type HttpResponse } from "@carapace/m365-graph-auth";
+import { isM365FeatureEnabled, graphId, graphRequest, graphError, type HttpResponse } from "@carapace/m365-graph-auth";
 
 import { continuationPath, GRAPH_BASE } from "./graph-url.js";
 export { ONEDRIVE_SIMPLE_UPLOAD_LIMIT } from "./local-file.js";
@@ -57,7 +57,8 @@ async function request(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = contentType ?? "application/json";
-  const response = await nodeHttpRequest({ method, url, headers, body, maxResponseBytes });
+  const response = await graphRequest({ method, url, headers, body, maxResponseBytes });
+  if (response.status === 401 && token) invalidateGraphToken(token);
   const location = response.headers?.location;
   if (allowRedirects && response.status >= 300 && response.status < 400 && location && redirects < 5) {
     const next = new URL(location, url);
@@ -71,20 +72,6 @@ async function request(
   return response;
 }
 
-function graphError(response: HttpResponse): Error {
-  let message = "";
-  try {
-    const parsed = JSON.parse(response.body.toString("utf8")) as {
-      error?: { code?: string; message?: string };
-    };
-    const code = parsed.error?.code ? `${parsed.error.code}: ` : "";
-    message = `${code}${parsed.error?.message ?? ""}`;
-  } catch {
-    message = response.body.toString("utf8").slice(0, 300);
-  }
-  return new Error(`Microsoft Graph error ${response.status}${message ? `: ${message}` : ""}`);
-}
-
 async function graphJson<T>(
   method: string,
   path: string,
@@ -93,7 +80,7 @@ async function graphJson<T>(
 ): Promise<T> {
   const serialized = body === undefined ? undefined : JSON.stringify(body);
   const response = await request(method, `${GRAPH_BASE}${path}`, token, serialized);
-  if (response.status < 200 || response.status >= 300) throw graphError(response);
+  if (response.status < 200 || response.status >= 300) throw graphError(response.status, response.body);
   if (response.body.length === 0) return {} as T;
   try {
     return JSON.parse(response.body.toString("utf8")) as T;
@@ -144,7 +131,7 @@ function validateParent(parent: ParentAddress): void {
 function itemPath(address: DriveAddress): string {
   validateAddress(address);
   if (address.item_id?.trim()) {
-    return `/me/drive/items/${encodeURIComponent(address.item_id.trim())}`;
+    return `/me/drive/items/${graphId(address.item_id.trim())}`;
   }
   const path = normalizeDrivePath(address.path ?? "");
   return path ? `/me/drive/root:/${encodeDrivePath(path)}` : "/me/drive/root";
@@ -153,7 +140,7 @@ function itemPath(address: DriveAddress): string {
 function childrenPath(address: DriveAddress): string {
   validateAddress(address);
   if (address.item_id?.trim()) {
-    return `/me/drive/items/${encodeURIComponent(address.item_id.trim())}/children`;
+    return `/me/drive/items/${graphId(address.item_id.trim())}/children`;
   }
   const path = normalizeDrivePath(address.path ?? "");
   return path ? `/me/drive/root:/${encodeDrivePath(path)}:/children` : "/me/drive/root/children";
@@ -164,7 +151,7 @@ function childItemPath(parent: ParentAddress, name: string): string {
   const safeName = normalizeItemName(name);
   const encodedName = encodeURIComponent(safeName);
   if (parent.parent_id?.trim()) {
-    return `/me/drive/items/${encodeURIComponent(parent.parent_id.trim())}:/${encodedName}`;
+    return `/me/drive/items/${graphId(parent.parent_id.trim())}:/${encodedName}`;
   }
   const parentPath = normalizeDrivePath(parent.parent_path ?? "");
   const fullPath = parentPath ? `${encodeDrivePath(parentPath)}/${encodedName}` : encodedName;
@@ -340,7 +327,7 @@ async function fileContent(config: OutlookConfig, params: DriveAddress, maxBytes
   if (typeof item.size !== "number" || item.size < 0 || item.size > maxBytes) throw new Error(`File size must be known and at most ${maxBytes} bytes`);
   // Use the verified ID: avoids both path substitution and the missing :/content bug.
   const response = await request("GET", `${GRAPH_BASE}${itemPath({ item_id: item.id })}/content`, token, undefined, undefined, 0, maxBytes, true);
-  if (response.status < 200 || response.status >= 300) throw graphError(response);
+  if (response.status < 200 || response.status >= 300) throw graphError(response.status, response.body);
   // Recheck after transfer to catch moves during the read before releasing bytes.
   if (deniedPaths(config).length) await checkedItem(config, token, { item_id: item.id });
   return { item, body: response.body };
@@ -401,7 +388,7 @@ export async function uploadOneDriveFile(
     if (existing.status >= 200 && existing.status < 300) {
       return { error: `A OneDrive item named '${name}' already exists. Replacing it requires fresh host approval with overwrite=true.` };
     }
-    if (existing.status !== 404) throw graphError(existing);
+    if (existing.status !== 404) throw graphError(existing.status, existing.body);
   }
   // The GET is advisory. Graph defaults to replacement, so the PUT itself
   // must carry the approved conflict policy. Never retry without the guard.
@@ -413,11 +400,16 @@ export async function uploadOneDriveFile(
     body,
     "application/octet-stream",
   );
-  if (response.status < 200 || response.status >= 300) throw graphError(response);
+  if (response.status < 200 || response.status >= 300) throw graphError(response.status, response.body);
   if (!overwrite && response.status !== 201) {
     throw new Error("OneDrive did not confirm file creation. Check the destination before retrying.");
   }
-  const item = JSON.parse(response.body.toString("utf8")) as DriveItem;
+  let item: DriveItem;
+  try {
+    item = JSON.parse(response.body.toString("utf8"));
+  } catch {
+    throw new Error("Invalid upload response. Check the destination before retrying.");
+  }
   return { ok: true, item: formatItem(item) };
 }
 
@@ -472,7 +464,7 @@ export async function moveOneDriveItem(
   }
   const updated = await graphJson<DriveItem>(
     "PATCH",
-    `/me/drive/items/${encodeURIComponent(item.id)}`,
+    `/me/drive/items/${graphId(item.id)}`,
     token,
     patch,
   );
@@ -494,7 +486,7 @@ export async function deleteOneDriveItem(
   if (!id) throw new Error("Microsoft Graph metadata response did not include an item ID");
   await graphJson<Record<string, never>>(
     "DELETE",
-    `/me/drive/items/${encodeURIComponent(id)}`,
+    `/me/drive/items/${graphId(id)}`,
     token,
   );
   return { ok: true, item_id: id };

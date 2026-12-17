@@ -88,7 +88,13 @@ function normalizePath(value: string, fallback: string): string {
 export function loadServiceConfig(): { accounts: ServiceConfig[] } {
   const accountsPath = env("M365_ACCOUNTS_PATH");
   if (!accountsPath) return { accounts: [baseConfig()] };
-  const { accounts } = JSON.parse(readFileSync(accountsPath, "utf8")) as {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(accountsPath, "utf8"));
+  } catch {
+    throw new Error("Cannot read Microsoft 365 accounts configuration. Check JSON and permissions.");
+  }
+  const { accounts } = parsed as {
     accounts: Record<string, {
       statePath: string;
       rulesPath: string;
@@ -231,8 +237,8 @@ export function loadRuntimeConfig(path: string, logger = log): RuntimeConfig {
   let config: RuntimeConfig;
   try {
     config = JSON.parse(readFileSync(path, "utf8")) as RuntimeConfig;
-  } catch (error) {
-    logger(`Invalid runtime config at ${path}: ${error}; using empty rules`);
+  } catch {
+    logger("Invalid runtime config. Using empty rules.");
     return {};
   }
   const hasReplyOverride = Array.isArray(config?.mail_rules) && config.mail_rules.some((rule) =>
@@ -258,7 +264,7 @@ export function buildTrustedForwarders(config: RuntimeConfig, logger = log): Tru
     const srs = typeof entry?.srs_domain === "string" ? entry.srs_domain.trim().toLowerCase() : "";
     const authserv = typeof entry?.authserv_id === "string" ? entry.authserv_id.trim().toLowerCase() : "";
     if (!srs || !authserv) {
-      logger(`ignoring trusted_forwarders entry without srs_domain and authserv_id: ${JSON.stringify(entry)}`);
+      logger("ignoring trusted_forwarders entry without srs_domain and authserv_id");
       continue;
     }
     forwarders.push({ srs_domain: srs, authserv_id: authserv });

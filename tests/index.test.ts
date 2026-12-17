@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { issueReference } from "../src/local-file.js";
 import https from "node:https";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const scratch = resolve("tests", ".test-state");
@@ -68,7 +68,7 @@ const EVENTS = JSON.stringify({
     start: { dateTime: "2026-05-03T17:00:00Z", timeZone: "UTC" },
     end: { dateTime: "2026-05-03T17:30:00Z", timeZone: "UTC" },
     location: { displayName: "Zoom" },
-    organizer: { emailAddress: { name: "Jeff", address: "jeff@test.com" } },
+    organizer: { emailAddress: { name: "Organizer", address: "organizer@example.invalid" } },
     attendees: [], responseStatus: { response: "accepted" }, showAs: "busy",
     body: { contentType: "html", content: "<div>Agenda item</div>" },
   }],
@@ -485,7 +485,7 @@ describe("m365_mail_search", () => {
     ['{"error":{"code":"TooManyRequests"}}', 429, /HTTP 429/],
     ['{"value":{}}', 200, /Invalid Microsoft Graph mail search response/],
   ])("surfaces Graph failures for %s (HTTP %i)", async (body, status, error) => {
-    const { result } = await search({}, [body, status]);
+    const { result } = await search({}, ...Array(status === 429 ? 3 : 1).fill([body, status]));
     expect(result.error).toMatch(error);
     expect(result).not.toHaveProperty("count");
   });
@@ -496,6 +496,52 @@ describe("m365_mail_search", () => {
 // ---------------------------------------------------------------------------
 
 describe("m365_mail_read", () => {
+
+  it.each([
+    [400, "ErrorInvalidIdMalformed"],
+    [404, "ErrorItemNotFound"],
+    [403, "ErrorAccessDenied"],
+  ])("surfaces HTTP %i without exposing Graph details", async (status, code) => {
+    const error = { code, message: "private details for truncated-id", innerError: { token: "secret" } };
+    mockHttpsSeq([TOKEN, 200], [JSON.stringify({ error }), status]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.m365_mail_read.execute("id", { message_id: "truncated-id" }));
+    expect(Object.keys(result)).toEqual(["error"]);
+    expect(result.error).toContain(`HTTP ${status}`);
+    expect(result.error).toContain(code);
+    expect(result.error).not.toMatch(/private|truncated-id|secret/);
+  });
+
+  it.each(["<p>HTML message</p>", ""])("preserves successful HTML content %j", async content => {
+    const msg = { id: "msg", body: { contentType: "html", content } };
+    mockHttpsSeq([TOKEN, 200], [JSON.stringify(msg), 200]);
+    const { api } = await loadPlugin();
+    expect(resultText(await api.tools.m365_mail_read.execute("id", { message_id: "msg" })))
+      .toMatchObject({ id: "msg", body: content, content_type: "html" });
+  });
+
+  it.each(["{}", "private broken JSON", '{"error":{"code":"private"}}'])(
+    "does not format a malformed 200 as an empty message", async body => {
+      mockHttpsSeq([TOKEN, 200], [body, 200]);
+      const { api } = await loadPlugin();
+      const result = resultText(await api.tools.m365_mail_read.execute("id", { message_id: "msg" }));
+      expect(result.error).toBeTruthy();
+      expect(result.error).not.toContain("private");
+    },
+  );
+
+  it("evicts a rejected token and never echoes opaque codes or IDs", async () => {
+    const spy = mockHttpsSeq([TOKEN, 200], ['{"error":{"code":"privateToken"}}', 401],
+      [TOKEN, 200], ['{"id":"msg"}', 200]);
+    const { api } = await loadPlugin();
+    const read = () => api.tools.m365_mail_read.execute("id", { message_id: "msg" });
+    const failed = resultText(await read());
+    expect(failed.error).toContain("HTTP 401");
+    expect(failed.error).not.toContain("privateToken");
+    expect(resultText(await read()).id).toBe("msg");
+    expect(spy.mock.calls[2][0]).toContain("login.microsoftonline.com");
+  });
+
   it("returns error when message_id missing", async () => {
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_mail_read"].execute("id", {}));
@@ -522,6 +568,29 @@ describe("m365_mail_read", () => {
 // ---------------------------------------------------------------------------
 
 describe("m365_mail_send", () => {
+
+  it.each([
+    ["m365_mail_send", { to: "recipient@example.invalid", subject: "hello", body: "text" }],
+    ["m365_mail_mark", { message_id: "msg", read: true }],
+    ["m365_mail_delete", { message_id: "msg" }],
+  ] as const)("does not retry or report success on empty 503 for %s", async (name, params) => {
+    const spy = mockHttpsSeq([TOKEN, 200], ["", 503]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools[name].execute("id", params));
+    expect(result.error).toContain("HTTP 503");
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])("sends one reply field with reply_all=%s", async reply_all => {
+    const spy = mockHttpsSeq([TOKEN, 200], ["", 202]);
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.m365_mail_reply.execute("id",
+      { message_id: "msg", body: "hello", signature: "signature", reply_all }));
+    expect(result.ok).toBe(true);
+    expect(spy.mock.calls[1][0]).toContain(reply_all ? "/replyAll" : "/reply");
+    expect(JSON.parse(spy.mock.results[1].value.write.mock.calls[0][0])).toEqual({ comment: "hello\n\nsignature" });
+  });
+
   it.each(["m365_mail_send", "m365_mail_save_draft"])("%s requires account and action specific host approval", async name => {
     const action = name === "m365_mail_send" ? "send" : "draft";
     const host = { workspaceDir: resolve("tests", "mail-workspace"), agentId: "test" };
@@ -626,12 +695,12 @@ describe("m365_mail_send", () => {
     mockHttpsSeq([TOKEN, 200], ["", 202]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_mail_send"].execute("id", {
-      to: "octo@steinbok.net",
+      to: "recipient@example.invalid",
       subject: "Test",
       body: "Hello",
     })) as Record<string, unknown>;
     expect(data.ok).toBe(true);
-    expect(data.message).toContain("octo@steinbok.net");
+    expect(data.message).toContain("recipient@example.invalid");
   });
 });
 
@@ -810,7 +879,7 @@ describe("m365_calendars_create_meeting", () => {
     mockHttpsSeq([TOKEN, 200], [CREATED, 201]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_create_meeting"].execute("id", {
-      to: "jeff@steinbok.net",
+      to: "guest@example.invalid",
       subject: "Team Sync",
       start: "2026-08-01T10:00",
       duration: "30m",
@@ -1117,7 +1186,7 @@ describe("m365_calendars_query_events", () => {
     [429, "{}", "HTTP 429"],
     [200, "{}", "did not return a calendar page"],
   ])("reports calendar page failures with HTTP status %i", async (status, body, error) => {
-    mockHttpsSeq([TOKEN, 200], [body, status]);
+    mockHttpsSeq([TOKEN, 200], ...Array(status === 429 ? 3 : 1).fill([body, status]));
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain(error);
@@ -1225,4 +1294,52 @@ describe("outlook tasks", () => {
     })) as Record<string, unknown>;
     expect(data.ok).toBe(true);
   });
+});
+
+it("escapes calendar IDs and confines the exact UID filter to one parameter", async () => {
+  const uid = "a'&$expand=attachments#";
+  const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [{ id: "a/b?", name: "Calendar" }] }), 200], [EVENTS, 200]);
+  const { api } = await loadPlugin();
+  await api.tools.m365_calendars_query_events.execute("id", { calendar: "personal", uid });
+  const url = new URL(String(spy.mock.calls[2][0]));
+  expect(url.pathname).toContain("/calendars/a%2Fb%3F/events");
+  expect([...url.searchParams]).toEqual([["$filter", "iCalUId eq 'a''&$expand=attachments#'"]]);
+});
+
+it.each([{ task_id: ".." }, { task_id: "task", task_list: "missing" }])(
+  "refuses to delete on an unsafe task or unknown list %j", async params => {
+    const spy = mockHttpsSeq([TOKEN, 200], [TASK_LISTS, 200]);
+    const { api } = await loadPlugin();
+    expect(resultText(await api.tools.m365_tasks_delete.execute("id", params)).error).toMatch(/dot segments|not found/);
+    expect(spy).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps invalid private state out of tool errors", async () => {
+  mkdirSync(dirname(directTokenStatePath), { recursive: true });
+  writeFileSync(directTokenStatePath, "private-token");
+  const { api } = await loadPlugin();
+  const result = resultText(await api.tools.m365_mail_list_inbox.execute("id", {}));
+  expect(result.error).toContain("direct-token state");
+  expect(result.error).not.toContain("private-token");
+});
+
+it("restricts the token file without changing permissions on an existing parent", async () => {
+  mkdirSync(scratch, { recursive: true, mode: 0o755 });
+  const mode = statSync(scratch).mode;
+  mockHttpsSeq([TOKEN, 200], [MESSAGES, 200]);
+  const { api } = await loadPlugin();
+  await api.tools.m365_mail_list_inbox.execute("id", {});
+  expect(statSync(scratch).mode).toBe(mode);
+  if (process.platform !== "win32") expect(statSync(directTokenStatePath).mode & 0o777).toBe(0o600);
+});
+
+it("bounds outgoing JSON even without attachments", async () => {
+  const spy = mockHttpsSeq([TOKEN, 200]);
+  const { api } = await loadPlugin();
+  const result = resultText(await api.tools.m365_mail_send.execute("id", {
+    to: "recipient@example.invalid", subject: "size", body: "x".repeat(8 * 1024 * 1024),
+  }));
+  expect(result.error).toContain("8 MiB");
+  expect(spy).toHaveBeenCalledOnce();
 });

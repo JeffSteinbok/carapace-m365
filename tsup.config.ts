@@ -6,5 +6,5 @@ const base = definePluginConfig();
 export default defineConfig({
   ...base,
   entry: ["src/plugin.ts", "src/approve-transfer.ts"],
-  noExternal: [...(base.noExternal as RegExp[]), "@carapace/m365-graph-auth"],
+  noExternal: [...(base.noExternal as RegExp[]), "@carapace/m365-graph-auth", "@carapace/m365-mail-store"],
 });

@@ -9,7 +9,9 @@ import { MAIL_COUNT_LIMIT, MAIL_REQUEST_LIMIT, readApprovedFiles, type TransferC
 import { createHash } from "node:crypto";
 import {
   GraphTokenManager,
-  nodeHttpRequest,
+  graphRequest,
+  graphId,
+  graphError,
   isM365FeatureEnabled,
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
@@ -93,7 +95,12 @@ async function httpRequest(
     ...extraHeaders,
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await nodeHttpRequest({ method, url, headers, body, maxResponseBytes });
+  if (body !== undefined && Buffer.byteLength(body) > GRAPH_JSON_LIMIT) {
+    throw new Error("Microsoft Graph request exceeds 8 MiB");
+  }
+  const response = await graphRequest({ method, url, headers, body, maxResponseBytes });
+  if (response.status === 401) invalidateGraphToken(token);
+  if (response.status < 200 || response.status >= 300) throw graphError(response.status, response.body);
   return { status: response.status, data: response.body.toString("utf8") };
 }
 
@@ -177,9 +184,26 @@ export async function getGraphAccessToken(
   return getTokenManager(config).getAccessToken(scopes);
 }
 
+export function invalidateGraphToken(token: string): void {
+  for (const manager of tokenManagers.values()) manager.invalidateAccessToken(token);
+}
+
+function parseGraphJson<T = unknown>(data: string): T {
+  let result;
+  try {
+    result = JSON.parse(data);
+  } catch {
+    throw new Error("Microsoft Graph returned invalid JSON");
+  }
+  if (!result || typeof result !== "object" || result.error) {
+    throw new Error("Microsoft Graph returned an invalid response");
+  }
+  return result;
+}
+
 async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}, maxResponseBytes?: number): Promise<unknown> {
   const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders, maxResponseBytes);
-  return JSON.parse(res.data);
+  return parseGraphJson(res.data);
 }
 
 async function readCalendarView(
@@ -194,11 +218,8 @@ async function readCalendarView(
     if (visited.has(pagePath)) throw new Error("Microsoft Graph repeated a calendar continuation link");
     visited.add(pagePath);
     const response = await httpGet(`${GRAPH_BASE}${pagePath}`, token, headers);
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error(`Microsoft Graph calendar page request failed (HTTP ${response.status})`);
-    }
     const page: { value?: Array<Record<string, unknown>>; "@odata.nextLink"?: unknown } =
-      JSON.parse(response.data);
+      parseGraphJson(response.data);
     if (!Array.isArray(page?.value)) throw new Error("Microsoft Graph did not return a calendar page");
     events.push(...page.value);
     const next = page["@odata.nextLink"];
@@ -214,15 +235,14 @@ async function graphPost(token: string, path: string, body: unknown): Promise<un
   const bodyStr = JSON.stringify(body);
   const res = await httpPostJson(`${GRAPH_BASE}${path}`, token, bodyStr);
   if (!res.data || res.data.trim() === "") return { success: true };
-  if (res.status >= 400) return { error: res.data };
-  return JSON.parse(res.data);
+  return parseGraphJson(res.data);
 }
 
 async function graphPatch(token: string, path: string, body: unknown): Promise<unknown> {
   const bodyStr = JSON.stringify(body);
   const { data } = await httpRequest("PATCH", `${GRAPH_BASE}${path}`, token, bodyStr);
   if (!data || data.trim() === "") return { success: true };
-  return JSON.parse(data);
+  return parseGraphJson(data);
 }
 
 function esc(s: string): string { return s.replace(/'/g, "''"); }
@@ -279,6 +299,7 @@ async function resolveTaskList(
   const sel = selector?.trim().toLowerCase();
   const byId = selector ? lists.find(l => String(l.id ?? "") === selector) : undefined;
   const byName = sel ? lists.find(l => String(l.displayName ?? "").trim().toLowerCase() === sel) : undefined;
+  if (sel && !byId && !byName) throw new Error("Task list not found. Check the list and account.");
   const byDefault = lists.find(l => TASK_LIST_DEFAULTS.includes(String(l.displayName ?? "").trim().toLowerCase()));
   const chosen = byId ?? byName ?? byDefault ?? lists[0];
   if (!chosen?.id) {
@@ -415,7 +436,7 @@ export async function fetchCalendar(
     const calId = searchNames.map(n => calMap[n]).find(Boolean);
     if (!calId) { results[key] = { label: key, error: `Calendar not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] }; continue; }
     const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", "startDateTime": `${start}T00:00:00`, "endDateTime": `${end}T00:00:00` }).toString();
-    const events = (await readCalendarView(token, `/me/calendars/${calId}/calendarView?${qp}`)).map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
+    const events = (await readCalendarView(token, `/me/calendars/${graphId(calId)}/calendarView?${qp}`)).map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
     results[key] = { label: key === "personal" ? "Personal" : "Family", count: events.length, start_date: start, end_date: end, events };
   }
   return results;
@@ -491,12 +512,8 @@ export async function createEvent(
     }));
   }
 
-  const res = await httpPostJson(`${GRAPH_BASE}/me/calendars/${calId}/events`, token, JSON.stringify(body));
-  if (res.status < 200 || res.status >= 300) {
-    const err = JSON.parse(res.data ?? "{}");
-    return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
-  }
-  const created = JSON.parse(res.data) as Record<string, unknown>;
+  const res = await httpPostJson(`${GRAPH_BASE}/me/calendars/${graphId(calId)}/events`, token, JSON.stringify(body));
+  const created = parseGraphJson(res.data) as Record<string, unknown>;
   return {
     success: true,
     event_id: String(created.id ?? ""),
@@ -622,11 +639,7 @@ export async function updateEvent(
   }
 
   const res = await httpRequest("PATCH", `${GRAPH_BASE}${eventPath}`, token, JSON.stringify(patch));
-  if (res.status < 200 || res.status >= 300) {
-    const err = JSON.parse(res.data ?? "{}");
-    return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
-  }
-  const updated = JSON.parse(res.data) as Record<string, unknown>;
+  const updated = parseGraphJson(res.data) as Record<string, unknown>;
   return {
     success: true,
     event_id: String(updated.id ?? params.event_id),
@@ -654,9 +667,9 @@ export async function resolveEventCalendar(
   // Same scope as the write that follows, so no extra consent is needed.
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
   const cal = await graphGet(token, `${eventPath}/calendar?$select=id,name`) as {
-    id?: string; name?: string; error?: { message?: string };
+    id?: string; name?: string;
   };
-  if (!cal?.id) return { error: cal?.error?.message ?? "event or its calendar was not found" };
+  if (!cal?.id) return { error: "event or its calendar was not found" };
   const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value?: Array<{ name: string; id: string }> };
   const calMap: Record<string, string> = {};
   for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
@@ -688,12 +701,7 @@ export async function deleteEvent(
   const eventPath = calendarEventPath(params.event_id);
 
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
-  const res = await httpRequest("DELETE", `${GRAPH_BASE}${eventPath}`, token);
-  if (res.status === 204) return { success: true, event_id: params.event_id };
-  if (res.status < 200 || res.status >= 300) {
-    const err = (() => { try { return JSON.parse(res.data ?? "{}"); } catch { return {}; } })();
-    return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
-  }
+  await httpRequest("DELETE", `${GRAPH_BASE}${eventPath}`, token);
   return { success: true, event_id: params.event_id };
 }
 
@@ -749,12 +757,7 @@ export async function createMeeting(
   };
 
   const res = await httpPostJson(`${GRAPH_BASE}/me/events`, token, JSON.stringify(body));
-  if (res.status < 200 || res.status >= 300) {
-    const err = JSON.parse(res.data ?? "{}");
-    return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
-  }
-  const created = JSON.parse(res.data) as Record<string, unknown>;
-  if (created.error) return { error: JSON.stringify(created.error) };
+  const created = parseGraphJson(res.data) as Record<string, unknown>;
   return {
     ok: true,
     id: created.id,
@@ -844,7 +847,7 @@ export async function queryEvents(
     if (!calId) {
       return { error: `Calendar "${params.calendar}" not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] };
     }
-    calendarBase = `/me/calendars/${calId}`;
+    calendarBase = `/me/calendars/${graphId(calId)}`;
   }
 
   if (params.calendar === "family" && config.maskPrivateFamilyEvents &&
@@ -853,7 +856,8 @@ export async function queryEvents(
   }
 
   if (params.uid) {
-    const res = await graphGet(token, `${calendarBase}/events?$filter=iCalUId eq '${esc(params.uid)}'`) as { value: Array<Record<string, unknown>> };
+    const filter = encodeURIComponent(`iCalUId eq '${esc(params.uid)}'`);
+    const res = await graphGet(token, `${calendarBase}/events?$filter=${filter}`) as { value: Array<Record<string, unknown>> };
     return { events: (res.value ?? []).map(formatEvent) };
   }
 
@@ -919,8 +923,11 @@ export async function getInbox(
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const limit = params.limit ?? 10;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    return { error: "limit must be an integer from 1 to 1000" };
+  }
   const folder = params.folder ?? "inbox";
-  let path = `/me/mailFolders/${encodeURIComponent(folder)}/messages?$top=${limit}&$select=subject,from,receivedDateTime,isRead,hasAttachments,bodyPreview&$orderby=receivedDateTime%20desc`;
+  let path = `/me/mailFolders/${graphId(folder)}/messages?$top=${limit}&$select=subject,from,receivedDateTime,isRead,hasAttachments,bodyPreview&$orderby=receivedDateTime%20desc`;
   if (params.unread) path += "&$filter=isRead%20eq%20false";
   const data = await graphGet(token, path) as { value: Array<Record<string, unknown>> };
   return { messages: (data.value ?? []).map(m => formatMessage(m, true)), count: data.value?.length ?? 0 };
@@ -989,10 +996,7 @@ export async function searchMail(
     }
     visited.add(path);
     const res = await httpGet(`${GRAPH_BASE}${path}`, token);
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Microsoft Graph mail search failed (HTTP ${res.status})`);
-    }
-    const page = JSON.parse(res.data) as {
+    const page = parseGraphJson(res.data) as {
       value: Array<Record<string, unknown>>;
       "@odata.nextLink"?: string;
     };
@@ -1027,7 +1031,8 @@ export async function readMessage(
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
-  const data = await graphGet(token, `/me/messages/${encodeURIComponent(msgId)}`) as Record<string, unknown>;
+  const data = await graphGet(token, `/me/messages/${graphId(msgId)}`) as Record<string, unknown>;
+  if (typeof data.id !== "string" || !data.id.trim()) throw new Error("Microsoft Graph returned a message without an ID");
   const body = (data.body as Record<string, string> | undefined);
   return { ...formatMessage(data), body: body?.content ?? "", content_type: body?.contentType ?? "" };
 }
@@ -1059,7 +1064,7 @@ export async function saveAttachments(
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const filters = params.content_types ?? ["image/*"];
-  const path = `/me/messages/${encodeURIComponent(msgId)}/attachments`;
+  const path = `/me/messages/${graphId(msgId)}/attachments`;
   const attData = await graphGet(token, `${path}?$select=id,name,contentType,size,isInline`, {}, 1024 * 1024) as {
     value: Array<Record<string, unknown>>;
     "@odata.nextLink"?: string;
@@ -1109,13 +1114,14 @@ export async function saveAttachments(
 
       // Read raw bytes so the transport enforces both budgets before buffering.
       downloads++;
-      const response = await nodeHttpRequest({
+      const response = await graphRequest({
         method: "GET",
-        url: `${GRAPH_BASE}${path}/${encodeURIComponent(att.id)}/$value`,
+        url: `${GRAPH_BASE}${path}/${graphId(att.id)}/$value`,
         headers: { Authorization: `Bearer ${token}` },
         maxResponseBytes: Math.min(SAVE_FILE_LIMIT, remaining),
       });
-      if (response.status !== 200) throw new Error(`Attachment download failed (HTTP ${response.status})`);
+      if (response.status === 401) invalidateGraphToken(token);
+      if (response.status !== 200) throw graphError(response.status, response.body, "Attachment download");
       remaining -= response.body.length;
 
       // Stage the complete file before exposing its name. link() creates the
@@ -1248,7 +1254,6 @@ export const saveDraft = withAttachmentLimits<DraftParams>(async (config, params
 
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
   const res = await graphPost(token, "/me/messages", message) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
   return { ok: true, draft_id: res.id, message: `✓ Draft saved: ${params.subject ?? "(no subject)"}` };
 });
 
@@ -1279,11 +1284,10 @@ export const sendMessage = withAttachmentLimits<SendParams>(async (config, param
   }
 
   const token = await getGraphAccessToken(config, SCOPES.mailSend);
-  const sendRes = await graphPost(token, "/me/sendMail", {
+  await graphPost(token, "/me/sendMail", {
     message,
     saveToSentItems: true,
-  }) as Record<string, unknown>;
-  if (sendRes.error) return { error: JSON.stringify(sendRes.error) };
+  });
 
   const attNote = params.attachment?.length ? ` (${params.attachment.length} attachment(s))` : "";
   return { ok: true, message: `✓ Sent to ${toList.join(", ")}: ${params.subject}${attNote}` };
@@ -1329,8 +1333,7 @@ export async function saveReplyDraft(
 
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
   const action = replyAll ? "createReplyAll" : "createReply";
-  const draft = await graphPost(token, `/me/messages/${encodeURIComponent(id)}/${action}`, {}) as GraphReplyDraft;
-  if (draft.error) return { error: String(draft.error) };
+  const draft = await graphPost(token, `/me/messages/${graphId(id)}/${action}`, {}) as GraphReplyDraft;
   if (draft.isDraft !== true || !draft.id?.trim() || draft.id === "." || draft.id === ".." || draft.id === id) {
     return { error: "Graph did not return a new reply draft. Check Outlook Drafts before retrying." };
   }
@@ -1342,7 +1345,7 @@ export async function saveReplyDraft(
   }
   const body = prependReply(reply, html, quote, type === "html");
   try {
-    const updated = await graphPatch(token, `/me/messages/${encodeURIComponent(draft.id)}`, { body }) as GraphReplyDraft;
+    const updated = await graphPatch(token, `/me/messages/${graphId(draft.id)}`, { body }) as GraphReplyDraft;
     const conversationId = updated.conversationId ?? draft.conversationId;
     if (!updated.error && updated.isDraft === true && updated.id === draft.id && conversationId?.trim()) {
       return { ok: true, draft_id: updated.id, conversation_id: conversationId, is_draft: true, message: "Reply saved as an unsent draft." };
@@ -1371,15 +1374,10 @@ export async function replyToMessage(
   const token = await getGraphAccessToken(config, SCOPES.mailSend);
   const bodyText = params.signature ? `${params.body}\n\n${params.signature}` : params.body;
   const endpoint = params.reply_all
-    ? `/me/messages/${encodeURIComponent(msgId)}/replyAll`
-    : `/me/messages/${encodeURIComponent(msgId)}/reply`;
+    ? `/me/messages/${graphId(msgId)}/replyAll`
+    : `/me/messages/${graphId(msgId)}/reply`;
 
-  const payload = {
-    message: { body: { contentType: "Text", content: bodyText } },
-    comment: bodyText,
-  };
-  const res = await graphPost(token, endpoint, payload) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  await graphPost(token, endpoint, { comment: bodyText });
   return { ok: true, message: `✓ Reply sent${params.reply_all ? " (reply-all)" : ""}` };
 }
 
@@ -1404,8 +1402,7 @@ export async function forwardMessage(
   };
   if (params.comment) payload.comment = params.comment;
 
-  const res = await graphPost(token, `/me/messages/${encodeURIComponent(msgId)}/forward`, payload) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  await graphPost(token, `/me/messages/${graphId(msgId)}/forward`, payload);
   return { ok: true, message: `✓ Forwarded to ${toList.join(", ")}` };
 }
 
@@ -1420,8 +1417,7 @@ export async function moveMessage(
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
-  const res = await graphPost(token, `/me/messages/${encodeURIComponent(msgId)}/move`, { destinationId: params.destination_folder }) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  const res = await graphPost(token, `/me/messages/${graphId(msgId)}/move`, { destinationId: params.destination_folder }) as Record<string, unknown>;
   return { ok: true, new_id: res.id ?? null };
 }
 
@@ -1435,8 +1431,7 @@ export async function flagMessage(
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
-  const res = await graphPatch(token, `/me/messages/${encodeURIComponent(msgId)}`, { flag: { flagStatus: params.flag_status } }) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  await graphPatch(token, `/me/messages/${graphId(msgId)}`, { flag: { flagStatus: params.flag_status } });
   return { ok: true, flag_status: params.flag_status };
 }
 
@@ -1465,8 +1460,7 @@ export async function markMessage(
   if (Object.keys(patch).length === 0) return { error: "At least one of read, flag_status, or importance must be provided" };
 
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
-  const res = await graphPatch(token, `/me/messages/${encodeURIComponent(msgId)}`, patch) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  await graphPatch(token, `/me/messages/${graphId(msgId)}`, patch);
   return { ok: true, ...patch };
 }
 
@@ -1491,7 +1485,7 @@ export async function labelMessage(
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
 
   // Fetch current categories
-  const current = await graphGet(token, `/me/messages/${encodeURIComponent(msgId)}?$select=categories`) as Record<string, unknown>;
+  const current = await graphGet(token, `/me/messages/${graphId(msgId)}?$select=categories`) as Record<string, unknown>;
   const currentCats: string[] = (current.categories as string[] | undefined) ?? [];
 
   // Compute updated set (case-insensitive deduplication)
@@ -1501,8 +1495,7 @@ export async function labelMessage(
   const toAdd = (params.add ?? []).filter(c => !keptLower.has(c.toLowerCase()));
   const newCats = [...kept, ...toAdd];
 
-  const res = await graphPatch(token, `/me/messages/${encodeURIComponent(msgId)}`, { categories: newCats }) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  await graphPatch(token, `/me/messages/${graphId(msgId)}`, { categories: newCats });
   return { ok: true, categories: newCats };
 }
 
@@ -1523,17 +1516,12 @@ export async function deleteMessage(
 
   if (params.permanent) {
     // Hard delete — irrecoverable
-    const res = await graphPost(token, `/me/messages/${encodeURIComponent(msgId)}/permanentDelete`, {}) as Record<string, unknown>;
-    if (res.error) return { error: JSON.stringify(res.error) };
+    await graphPost(token, `/me/messages/${graphId(msgId)}/permanentDelete`, {});
     return { ok: true, permanent: true, message_id: msgId };
   } else {
     // Soft delete — moves to Deleted Items
-    const res = await httpRequest("DELETE", `${GRAPH_BASE}/me/messages/${encodeURIComponent(msgId)}`, token);
-    if (res.status === 204 || (res.status >= 200 && res.status < 300)) {
-      return { ok: true, permanent: false, message_id: msgId };
-    }
-    const err = (() => { try { return JSON.parse(res.data ?? "{}"); } catch { return {}; } })();
-    return { error: `Graph API error ${res.status}: ${(err as Record<string, Record<string, string>>)?.error?.message ?? res.data}` };
+    await httpRequest("DELETE", `${GRAPH_BASE}/me/messages/${graphId(msgId)}`, token);
+    return { ok: true, permanent: false, message_id: msgId };
   }
 }
 
@@ -1552,7 +1540,6 @@ export async function listOrCreateFolder(
 
   if (params.create_name?.trim()) {
     const res = await graphPost(token, "/me/mailFolders", { displayName: params.create_name.trim() }) as Record<string, unknown>;
-    if (res.error) return { error: JSON.stringify(res.error) };
     return {
       ok: true,
       created: true,
@@ -1609,7 +1596,7 @@ export async function listTasks(
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, taskReadScopes(config));
   const resolved = await resolveTaskList(token, params.task_list);
-  const data = await graphGet(token, `/me/todo/lists/${encodeURIComponent(resolved.id)}/tasks?$top=100`) as { value: Array<Record<string, unknown>> };
+  const data = await graphGet(token, `/me/todo/lists/${graphId(resolved.id)}/tasks?$top=100`) as { value: Array<Record<string, unknown>> };
   let tasks = (data.value ?? []).map(formatTask);
   if (!params.include_completed) {
     tasks = tasks.filter(t => String((t as Record<string, unknown>).status ?? "") !== "completed");
@@ -1646,8 +1633,7 @@ export async function createTask(
   if (params.importance) payload.importance = params.importance;
   if (params.due) payload.dueDateTime = toGraphDateTime(params.due, "America/Los_Angeles");
   if (params.reminder) payload.reminderDateTime = toGraphDateTime(params.reminder, "America/Los_Angeles");
-  const res = await graphPost(token, `/me/todo/lists/${encodeURIComponent(resolved.id)}/tasks`, payload) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
+  const res = await graphPost(token, `/me/todo/lists/${graphId(resolved.id)}/tasks`, payload) as Record<string, unknown>;
   return {
     ok: true,
     list_id: resolved.id,
@@ -1686,10 +1672,9 @@ export async function updateTask(
   if (!Object.keys(payload).length) return { error: "No fields to update were provided" };
   const res = await graphPatch(
     token,
-    `/me/todo/lists/${encodeURIComponent(resolved.id)}/tasks/${encodeURIComponent(params.task_id)}`,
+    `/me/todo/lists/${graphId(resolved.id)}/tasks/${graphId(params.task_id)}`,
     payload,
   ) as Record<string, unknown>;
-  if (res.error) return { error: JSON.stringify(res.error) };
   return {
     ok: true,
     list_id: resolved.id,
@@ -1714,17 +1699,10 @@ export async function deleteTask(
   if (authError) return { error: authError };
   const token = await getGraphAccessToken(config, SCOPES.tasksWrite);
   const resolved = await resolveTaskList(token, params.task_list);
-  const res = await httpRequest(
+  await httpRequest(
     "DELETE",
-    `${GRAPH_BASE}/me/todo/lists/${encodeURIComponent(resolved.id)}/tasks/${encodeURIComponent(params.task_id)}`,
+    `${GRAPH_BASE}/me/todo/lists/${graphId(resolved.id)}/tasks/${graphId(params.task_id)}`,
     token,
   );
-  if (res.status === 204) {
-    return { ok: true, list_id: resolved.id, list_name: resolved.name, task_id: params.task_id };
-  }
-  if (res.status < 200 || res.status >= 300) {
-    const err = (() => { try { return JSON.parse(res.data ?? "{}"); } catch { return {}; } })();
-    return { error: `Graph API error ${res.status}: ${err?.error?.message ?? res.data}` };
-  }
   return { ok: true, list_id: resolved.id, list_name: resolved.name, task_id: params.task_id };
 }

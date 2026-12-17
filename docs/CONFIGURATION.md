@@ -198,7 +198,7 @@ and `family`. The rules come from
 ```json
 {
   "accessGroups": {
-    "jeff": { "type": "message.senders", "members": { "imessage": ["+14255550100", "jeff@example.com"], "discord": ["123456789012345678"] } }
+    "trusted": { "type": "message.senders", "members": { "imessage": ["+14255550100", "owner@example.com"], "discord": ["123456789012345678"] } }
   },
   "plugins": {
     "entries": {
@@ -207,7 +207,7 @@ and `family`. The rules come from
           "access": {
             "calendars": {
               "family":   { "read": ["*"], "write": ["*"] },
-              "personal": { "read": [{ "agent": "main" }, { "sender": "jeff" }], "write": [{ "agent": "main" }] }
+              "personal": { "read": [{ "agent": "main" }, { "sender": "trusted" }], "write": [{ "agent": "main" }] }
             }
           }
         }

@@ -1,8 +1,9 @@
+import { retryGraphRead } from "@carapace/m365-graph-auth";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { isSenderInGroup, type ToolCallContext } from "carapace-plugin-sdk";
 import { GRAPH_BASE, inboxRulePath, RULE_COLLECTION, ruleContinuationPath } from "./graph-url.js";
-import { getGraphAccessToken, tokenManagerKey, type OutlookCalendarConfig } from "./handlers.js";
+import { getGraphAccessToken, invalidateGraphToken, tokenManagerKey, type OutlookCalendarConfig } from "./handlers.js";
 import { confirmation, requireOwnerApproval } from "./rule-confirmation.js";
 
 const strict = { additionalProperties: false };
@@ -131,11 +132,13 @@ function readView(raw: unknown) {
 async function graph(token: string, path: string, method = "GET", body?: Data): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(GRAPH_BASE + path, {
+    const send = () => fetch(GRAPH_BASE + path, {
       method, redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });
+    response = method === "GET" ? await retryGraphRead(send, result => result.headers.get("retry-after")) : await send();
+    if (response.status === 401) invalidateGraphToken(token);
   } catch {
     throw new Error("Inbox rule request failed. Check current state before retrying.");
   }

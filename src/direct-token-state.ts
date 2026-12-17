@@ -37,25 +37,20 @@ export class DirectTokenStateStore {
         throw new Error("refreshToken must be a string");
       }
       return refreshToken ? { refreshToken } : {};
-    } catch (error) {
-      throw new Error(`Could not read Microsoft 365 direct-token state at ${this.path}: ${error}`);
+    } catch {
+      throw new Error("Could not read Microsoft 365 direct-token state. Check file contents and permissions.");
     }
   }
 
   save(state: DirectTokenState): void {
     const directory = dirname(this.path);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    try {
-      chmodSync(directory, 0o700);
-    } catch {
-      // Windows and some filesystems do not implement POSIX permissions.
-    }
 
     const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, {
         encoding: "utf8",
-        mode: 0o600,
+        mode: 0o600, flag: "wx",
       });
       try {
         chmodSync(temporary, 0o600);

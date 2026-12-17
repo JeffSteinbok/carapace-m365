@@ -95,7 +95,7 @@
       <rdf:Description
        stMfs:linkForm="EmbedByReference">
       <stMfs:reference
-       stRef:filePath="C:\Users\jeffs\Desktop\ChatGPT Image May 10, 2026, 05_11_12 PM.png"/>
+       stRef:filePath="artwork.png"                                                       />
       </rdf:Description>
      </rdf:li>
     </rdf:Seq>
@@ -103,7 +103,7 @@
    <xmpMM:Ingredients>
     <rdf:Bag>
      <rdf:li
-      stRef:filePath="C:\Users\jeffs\Desktop\ChatGPT Image May 10, 2026, 05_11_12 PM.png"/>
+      stRef:filePath="artwork.png"                                                       />
     </rdf:Bag>
    </xmpMM:Ingredients>
   </rdf:Description>

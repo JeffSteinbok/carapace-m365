@@ -15,7 +15,7 @@ Normal shutdown deliberately does **not** delete a valid Graph subscription.
 ## Build and run
 
 CI runs on Node 24 with TypeScript 7 and Vitest 5. The optional SQLite mail
-cache requires Node 22.5 or newer.
+cache uses [node:sqlite](https://nodejs.org/api/sqlite.html). Node 22.5–22.12 requires the experimental SQLite flag.
 
 From the `carapace-m365` repository root:
 
@@ -67,6 +67,14 @@ feature. `Mail.Send` is independent. OneDrive and mailbox settings scopes are de
 unless explicitly enabled. The latter cover more than Inbox rules. Keep
 the separate plugin agent, sender and approval controls. Broker permission
 does not enable tools or grant Microsoft consent.
+
+The service creates and renews Inbox subscriptions and processes incoming
+notifications only for accounts with `Mail.Read` or `Mail.ReadWrite`. After removal
+of these features, existing subscriptions expire without renewal. A notification
+must match both the stored subscription ID and the configured client state.
+Graph message responses are limited to 8 MiB and attachment responses to
+72 MiB including base64 encoding. Downloads allow 20 attachments, 25 MiB
+per attachment and 50 MiB total per action.
 
 For 2.0, upgrade the broker, plugin, per-account `features`, `M365_FEATURES`
 and consumers together. Follow the [checkout migration agent](../../.github/agents/m365-migrate.agent.md).

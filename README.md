@@ -60,6 +60,12 @@ single-process use.
 
 ## Quick start
 
+Use Node.js 24 for the login script and build. The commands below use a
+personal account and enable mail, calendar and task writes by default.
+For a read-only mailbox, add `--features Mail.Read` when signing in, set
+`M365_FEATURES=Mail.Read` on the broker and use `"features": ["Mail.Read"]`
+in the plugin.
+
 ### 1. Register an app and sign in
 
 In Microsoft Entra ID, create an app registration. Choose personal Microsoft
@@ -81,7 +87,7 @@ Clone this repository to run the login script and broker service:
 ```sh
 git clone https://github.com/JeffSteinbok/carapace-m365.git
 cd carapace-m365
-npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --device-code --token-file ./m365-refresh-token.private
+npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --device-code --token-file "$HOME/m365-refresh-token.private"
 ```
 
 Open Microsoft's verification address shown by the script
@@ -94,7 +100,7 @@ The default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.
 OneDrive and Outlook Inbox rules are separate opt-ins.
 
 ```powershell
-npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file ./m365-refresh-token.private
+npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file "$HOME/m365-refresh-token.private"
 ```
 
 ### Rotate an existing mailbox
@@ -322,7 +328,8 @@ For migration or a single process without the webhook broker:
 Direct mode is strictly a single-process fallback. It persists the authoritative
 refresh token at `~/.openclaw/state/m365-direct-token.json` by default, using an
 atomic replacement and restrictive permissions where supported. Override the
-path with `directTokenStatePath`, `M365_DIRECT_TOKEN_STATE_PATH`, or
+path with `directTokenStatePath` or `M365_DIRECT_TOKEN_STATE_PATH`.
+Choose a separate state path when switching accounts.
 Once present, the state token takes precedence over configuration and
 environment values. Multiple plugin
 processes must use broker mode so only one process owns refresh-token rotation.
@@ -334,7 +341,7 @@ Choose the narrowest delegated permission that supports the desired operation.
 | Feature | Desired capability | Minimum Microsoft Graph delegated permission |
 |---|---|---|
 | `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
-| `Mail.ReadWrite` | Save drafts, move or flag mail, and read messages | `Mail.ReadWrite` |
+| `Mail.ReadWrite` | Save drafts, move, flag, delete or read messages | `Mail.ReadWrite` |
 | `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
 | `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
 | `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
@@ -365,6 +372,10 @@ Permissions are enforced in three independent layers:
 Configure the same feature list in the plugin and broker. The broker does not
 trust the plugin's list, and neither configuration can expand Microsoft consent.
 Unknown features and unrecognized broker scopes fail closed.
+Mail.Send allows sending, replying and forwarding. Mail.ReadWrite includes
+permanent deletion. Calendar writes can send invitations and updates.
+Use host policies for per-action approval. Treat mail, calendar entries and
+attachments as untrusted data.
 
 > **Microsoft consent requires the account owner.** After adding a delegated
 > permission, [rotate the existing mailbox](#rotate-an-existing-mailbox) with
@@ -454,8 +465,7 @@ The broker serves `POST /token/<account-id>`. Set `legacyTokenPath: true` on
 one account during migration to preserve its previous endpoint, state and
 subscription. All accounts use the same webhook URL. The service routes
 notifications by subscription ID and validates the matched account's client
-state. An unknown subscription requests a retry only when its client state
-matches a configured account. Each account requires an `allowedAgents` array that limits its rule file's agent and decision routes.
+state. Unknown or stale subscriptions are ignored without replaying the batch. Each account requires an `allowedAgents` array that limits its rule file's agent and decision routes.
 
 In plugin config, use `accounts.<account-id>` with `agents`,
 `tokenBrokerUrl`, `tokenBrokerSecret`, `features` and optional calendar

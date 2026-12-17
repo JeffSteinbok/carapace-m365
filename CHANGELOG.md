@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased (2026-12-13)
+## Unreleased
+
+- Report Graph errors instead of empty mail or successful writes. Retry transient
+  Graph reads, refresh rejected tokens on the next call and omit private error details.
+- Fix reply and reply-all requests, reject unsafe IDs and unknown task lists, and
+  include the optional SQLite mail store in the distributed plugin.
+- Harden login and state handling. The standalone webhook now checks mail access
+  and subscription IDs for every account and limits message and attachment sizes.
+  Rebuild and restart the service to pick up these changes.
+
+## 2.0.3 (2026-12-16)
 
 - Mail attachment saves filter metadata before downloading files and enforce
   limits of 25 MiB per file, 50 MiB and 20 downloads per call. Mail and

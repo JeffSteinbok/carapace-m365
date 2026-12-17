@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -39,8 +39,14 @@ it.each([
   expect(http).toHaveBeenCalledTimes(2);
   expect(http.mock.calls[0][1].body.get("scope").split(" ").sort())
     .toEqual([...all, "offline_access", "openid"].sort());
-  if (grants.length === all.length) expect(readFileSync(output, "utf8")).toBe("test-only\n");
-  else {
+  for (const [, init] of http.mock.calls) {
+    expect(init.redirect).toBe("error");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  }
+  if (grants.length === all.length) {
+    expect(readFileSync(output, "utf8")).toBe("test-only\n");
+    if (process.platform !== "win32") expect(statSync(output).mode & 0o777).toBe(0o600);
+  } else {
     expect(process.exitCode).toBe(1);
     expect(existsSync(output)).toBe(false);
   }

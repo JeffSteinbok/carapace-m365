@@ -166,7 +166,9 @@ function openBrowser(url) {
     ? ["/c", "start", "", url]
     : [url];
   try {
-    spawn(command, args, { stdio: "ignore", detached: true }).unref();
+    const child = spawn(command, args, { stdio: "ignore", detached: true });
+    child.on("error", () => console.error("Open the sign-in URL manually."));
+    child.unref();
   } catch {
     // The authorization URL is also printed for manual use.
   }
@@ -180,6 +182,8 @@ const scope = scopes.join(" ");
 async function exchange(code) {
   const response = await fetch(tokenUrl, {
     method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: clientId,
@@ -213,6 +217,7 @@ try {
 async function postOAuth(url, parameters) {
   const response = await fetch(url, {
     method: "POST",
+    redirect: "error",
     body: new URLSearchParams(parameters),
     signal: AbortSignal.timeout(30_000),
   });
@@ -292,9 +297,19 @@ console.log(`Tenant: ${tenant}`);
 console.log(`Delegated Graph scopes: ${delegatedScopes.join(" ")}`);
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, redirectUri);
+  let url;
+  try {
+    url = new URL(req.url, redirectUri);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
   if (url.pathname !== "/") {
     res.writeHead(404).end();
+    return;
+  }
+  if (url.searchParams.get("state") !== state) {
+    res.writeHead(400).end("State mismatch");
     return;
   }
   const authError = url.searchParams.get("error");
@@ -309,12 +324,6 @@ const server = http.createServer(async (req, res) => {
   const code = url.searchParams.get("code");
   if (!code) {
     res.writeHead(400).end("Missing code");
-    return;
-  }
-  if (url.searchParams.get("state") !== state) {
-    res.writeHead(400).end("State mismatch");
-    server.close();
-    process.exitCode = 1;
     return;
   }
 

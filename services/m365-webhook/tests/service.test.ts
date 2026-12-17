@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import { PassThrough } from "node:stream";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   DEFAULT_M365_FEATURES,
@@ -64,6 +64,44 @@ function callServer(
 }
 
 describe("Graph webhook requests", () => {
+
+  it("rejects malformed targets, batches and misrouted notifications on a single account", async () => {
+    const store = new StateStore(resolve(scratch, "single.json"));
+    store.save({ subscriptionId: "current" });
+    const fetchMessage = vi.fn().mockResolvedValue({ id: "fresh" });
+    const config = {
+      tokenPath: "/token", tokenBrokerSecret: "expected-secret", webhookPath: "/m365/webhook",
+      features: [...DEFAULT_M365_FEATURES],
+    };
+    const server = createServiceServer({
+      config, notificationStore: store, clientState: "state", registry: new ActionRegistry(),
+      getPipelineRules: () => [], notifyChannel: "test", notifyTarget: "test", pipelineWorkspace: scratch,
+      tokenSource: { getToken: vi.fn().mockRejectedValue(new Error("private-token")) },
+      graph: { fetchMessage } as unknown as GraphClient,
+    });
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    const port = (server.address() as { port: number }).port;
+    const item = { subscriptionId: "current", clientState: "state", resourceData: { id: "fresh" } };
+    const post = (value: unknown[]) => callServer(port, { path: "/m365/webhook", body: { value } });
+    try {
+      expect((await callServer(port, { path: "//[" })).status).toBe(400);
+      expect((await post(Array(1001).fill(item))).status).toBe(400);
+      const failed = await callServer(port, { authorization: validAuthorization, body: { scopes: ["Mail.Read"] } });
+      expect(failed.status).toBe(502);
+      expect(failed.body).not.toContain("private-token");
+      await post([{ ...item, subscriptionId: "old" }, { ...item, clientState: "wrong" },
+        { ...item, resourceData: { id: ".." } }, { ...item, resourceData: { id: {} } }]);
+      expect(fetchMessage).not.toHaveBeenCalled();
+      await post([item]);
+      await vi.waitFor(() => expect(fetchMessage).toHaveBeenCalledWith("fresh"));
+      config.features = ["Mail.Send"];
+      await post([{ ...item, resourceData: { id: "disabled" } }]);
+      expect(fetchMessage).toHaveBeenCalledOnce();
+    } finally {
+      await new Promise<void>(done => server.close(() => done()));
+    }
+  });
+
   it("echoes validation tokens on POST only and keeps the root alias", async () => {
     const server = createServiceServer({
       config: {
@@ -610,4 +648,17 @@ describe("account rule routes", () => {
     expect(() => validateAgentRoutes({ decisions: { agent: "main" } }, ["reader"])).toThrow(/allowlist/);
     expect(() => validateAgentRoutes({ decision_gates: { test: { agent: "main" } } }, ["reader"])).toThrow(/allowlist/);
   });
+});
+
+it("keeps private webhook state out of errors and never reuses predictable temp files", () => {
+  mkdirSync(scratch, { recursive: true });
+  const file = resolve(scratch, "credentials.json");
+  const store = new StateStore(file);
+  writeFileSync(file, "private-token");
+  expect(() => store.load()).toThrow(/^Could not read Microsoft 365 webhook state. Check file contents and permissions\.$/);
+  const occupied = file + "." + process.pid + ".tmp";
+  writeFileSync(occupied, "existing");
+  store.save({ refreshToken: "private-token" });
+  expect(readFileSync(occupied, "utf8")).toBe("existing");
+  if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
 });

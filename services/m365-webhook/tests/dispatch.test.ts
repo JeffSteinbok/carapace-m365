@@ -55,7 +55,8 @@ describe("m365 webhook command dispatch", () => {
     expect(execFile.mock.calls.map(([, args]) => args.at(-1))).toEqual([
       "retry me", "send once", "retry me", "retry me",
     ]);
-    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/4: gateway unavailable");
+    expect(logger).toHaveBeenCalledWith("delivery failed, attempt 1/4");
+    expect(JSON.stringify(logger.mock.calls)).not.toMatch(/gateway unavailable|retry me|send once/);
   });
 
   it("reports all failures and stops after the fourth handoff attempt", async () => {
@@ -74,7 +75,7 @@ describe("m365 webhook command dispatch", () => {
 
     expect(execFile).toHaveBeenCalledTimes(4);
     expect(logger.mock.calls.flat()).toEqual([1, 2, 3, 4].map(
-      (attempt) => `agent handoff failed, attempt ${attempt}/4: ${refused}`,
+      (attempt) => `agent handoff failed, attempt ${attempt}/4`,
     ));
   });
 

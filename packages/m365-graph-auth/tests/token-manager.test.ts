@@ -193,6 +193,16 @@ describe("GraphTokenManager", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a null token response with the source and status", async () => {
+    const manager = new GraphTokenManager({
+      clientId: "client", refreshToken: "refresh-secret",
+      request: async () => ({ status: 200, headers: {}, body: Buffer.from("null") }),
+    });
+    await expect(manager.getAccessToken(["Mail.Read"])).rejects.toThrow(
+      "Microsoft OAuth token refresh returned HTTP 200 without a JSON object",
+    );
+  });
+
   it("surfaces OAuth errors without exposing request credentials", async () => {
     const request = vi.fn<HttpRequest>().mockResolvedValue(response({
       error: "invalid_grant",

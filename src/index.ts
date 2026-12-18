@@ -16,6 +16,7 @@ import {
   type PluginEntry,
   type ToolCallContext,
 } from "carapace-plugin-sdk";
+import { withCliParams } from "./cli.js";
 import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext, type TransferRoots } from "./local-file.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
@@ -1158,7 +1159,7 @@ export function createEntry(): PluginEntry {
             name as keyof typeof TOOL_REQUIRED_FEATURE
           ];
           if (isM365FeatureEnabled(features, required)) {
-            api.registerTool(tool, opts);
+            api.registerTool(withCliParams(tool), opts);
           }
         },
       });

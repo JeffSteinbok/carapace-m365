@@ -3,7 +3,7 @@
 ## 2.0.4 (2026-12-17)
 
 - Report Graph errors instead of empty mail or successful writes. Retry transient
-  Graph reads, refresh rejected tokens on the next call and omit private error details.
+  Graph reads, evict locally cached tokens on HTTP 401 and omit private error details.
 - Fix reply and reply-all requests, reject unsafe IDs and unknown task lists, and
   include the optional SQLite mail store in the distributed plugin.
 - Harden login and state handling. The standalone webhook now checks mail access

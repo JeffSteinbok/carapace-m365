@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.4 (2026-12-17)
 
 - Report Graph errors instead of empty mail or successful writes. Retry transient
   Graph reads, refresh rejected tokens on the next call and omit private error details.

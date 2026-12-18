@@ -162,7 +162,10 @@ function parseTokenResponse(response: HttpResponse, source: string): TokenRespon
   } catch {
     throw new Error(`${source} returned HTTP ${response.status} with an invalid JSON response`);
   }
-  if (!parsed || response.status < 200 || response.status >= 300 || parsed.error) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${source} returned HTTP ${response.status} without a JSON object`);
+  }
+  if (response.status < 200 || response.status >= 300 || parsed.error) {
     const detail = parsed.error === "invalid_grant"
       ? "invalid_grant — Check consent and sign in again with the intended account."
       : parsed.error === "scope_not_allowed" || parsed.error === "invalid_scope"

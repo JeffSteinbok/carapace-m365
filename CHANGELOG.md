@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.5 (2026-12-17)
+
+- Fix CLI argument parsing so `m365-mail-list-inbox inbox 3 --json` accepts
+  the numeric limit. The CLI also validates booleans, arrays and objects
+  while preserving message IDs as text.
+- Handle null token responses without exposing authentication details.
+
 ## 2.0.4 (2026-12-17)
 
 - Report Graph errors instead of empty mail or successful writes. Retry transient

@@ -20,6 +20,7 @@ export async function gatePasses(
   const start = performance.now();
   function record(decision: string, p: Record<string, number>, pass: boolean) {
     const line = JSON.stringify({
+      ts: new Date().toISOString(),
       gate: name, decision, p, latency_ms: Math.round(performance.now() - start),
       outcome: pass ? "run" : "skip",
     });

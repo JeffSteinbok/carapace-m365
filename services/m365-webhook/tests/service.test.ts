@@ -423,6 +423,7 @@ describe("m365 webhook token broker", () => {
     ]);
     expect(handler).toHaveBeenCalledTimes(4);
     expect(lines(log_file)).toEqual(Object.keys(decision_gates).map((gate, i) => ({
+      ts: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
       gate, latency_ms: expect.any(Number), decision: i < 4 ? "pass" : i === 4 ? "unavailable" : "invalid",
       p: i < 4 ? { urgent: 0.8 } : {}, outcome: i < 4 ? "run" : "skip",
     })));

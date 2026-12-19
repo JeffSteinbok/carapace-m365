@@ -234,7 +234,8 @@ calling the model. Gate edits reload with rules. Restart for changes to
 `decisions`, including the transport and log path.
 
 Gate records in the service log and optional `decisions.log_file` JSONL file
-contain only the gate name, decision, per-question probabilities (`p`),
+contain only an ISO 8601 UTC timestamp (`ts`), the gate name, decision,
+per-question probabilities (`p`),
 latency (`latency_ms`) and action outcome (`run` or `skip`). They omit mail
 content and transport errors. These controls apply to gate evaluation only.
 Actions still receive the message and can deliver or log content.

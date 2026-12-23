@@ -237,8 +237,8 @@ describe("mapped broker accounts", () => {
     const primary = paths("primary");
     const other = paths("other");
     const features = ["Mail.Send", "Files.Read"];
-    const setup = (localTransfers?: object) => loadPlugin({
-      defaultAgents: ["main"], features, localTransfers: primary,
+    const setup = (localTransfers?: object, defaultRoots = primary) => loadPlugin({
+      defaultAgents: ["main"], features, localTransfers: defaultRoots,
       tokenBrokerUrl: "https://first.example.invalid/token", tokenBrokerSecret: "first-test",
       accounts: {
         second: { agents: ["second"], features, localTransfers,
@@ -267,12 +267,19 @@ describe("mapped broker accounts", () => {
       expect(text(await missing.m365_mail_send(host).execute("id", params(first))).error).toContain("disabled");
       const shared = (await setup({ ...other, downloadRoot: primary.downloadRoot })).tools;
       const download = { item_id: "drive-id", output_path: file };
+      const workspaceRoots = { ...primary, downloadRoot: "scratch/onedrive" };
+      const isolated = (await setup(undefined, workspaceRoots)).tools;
+      expect(text(await isolated.m365_files_download(host).execute("id", download)).error).toContain("disabled");
+      mkdirSync(resolve(workspaceDir, "scratch"), { mode: 0o700 });
+      const nested = (await setup({ downloadRoot: "scratch" }, workspaceRoots)).tools;
+      expect(text(await nested.m365_files_download(host).execute("id", download)).error).toContain("disjoint");
       expect(text(await shared.m365_files_download(host).execute("id", download)).error).toContain("disjoint");
       const broken = (await setup({ sendRoot: resolve(base, "private-missing") })).tools;
       const failure = text(await broken.m365_files_download({ ...main, workspaceDir }).execute("id", download));
       expect(failure.error).toContain("path unavailable");
       expect(failure.error).not.toContain(base);
-      const { tools } = await setup(other);
+      // The default account's workspace folder doesn't exist for the mapped agent.
+      const { tools } = await setup(other, workspaceRoots);
       expect(text(await tools.m365_mail_send(host).execute("id", params(first))).error).toContain("reference");
       expect(text(await tools.m365_mail_send({ ...main, workspaceDir }).execute("id", params(second))).error).toContain("reference");
       for (const output_path of [resolve(primary.downloadRoot, file), "../../primary/download/sample.txt"]) {

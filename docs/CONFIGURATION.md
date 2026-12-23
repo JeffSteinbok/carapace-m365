@@ -76,7 +76,14 @@ and their ancestors under operator control, outside workspaces, media,
 configuration, secrets, mail stores and executable or watched directories.
 Do not use symlinks, hidden paths or shared mounts. Only stage reviewed
 copies of files for export. The host must supply an agent identity and an
-existing absolute workspace. That workspace grants no local file access.
+existing absolute workspace.
+
+For downloads only, set `"localTransfers": { "downloadRoot": "scratch/onedrive" }`
+on the selected account to use a directory inside the calling agent's workspace.
+Pre-create that private directory (mode `0700`) in each permitted workspace.
+Keep it separate from host state and all other transfer directories. Every
+agent authorized to download with that account can use its own workspace.
+Absolute download roots must still be outside the workspace.
 
 **Approving an outbound file.** The trusted operator reviews the file and
 destination, then runs the packaged helper as the gateway user outside the
@@ -125,7 +132,9 @@ Remove unused expired records from the private approval directory.
 - For `m365_files_download`, supply a relative `output_path` such as
   `reports/report.pdf` under the download root. Omit `overwrite`. The parent
   directory must exist and the filesystem must support hard links. The
-  result reports the relative name. Treat downloaded contents as untrusted.
+  result echoes the supplied path. Workspace downloads also accept an absolute
+  path inside the configured folder. The limit is 100 MiB. Treat downloaded
+  contents as untrusted.
 
 ## Attaching published reports
 

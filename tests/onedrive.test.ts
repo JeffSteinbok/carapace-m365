@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { issueReference } from "../src/local-file.js";
 import { join, resolve } from "node:path";
@@ -156,6 +156,43 @@ describe("OneDrive tools", () => {
       local_path: join(host.workspaceDir, "source.txt"),
     })).error).toContain("disabled");
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("downloads private workspace files with relative or guard-expanded destinations", async () => {
+    const downloadRoot = "scratch/onedrive";
+    const dir = join(host.workspaceDir, downloadRoot);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const download = (await loadTools(undefined, { downloadRoot })).m365_files_download(host);
+    const data = Buffer.from([0, 255, 1]);
+    const item = json({ ...ITEM, size: data.length, file: { mimeType: "application/octet-stream" } });
+    mockHttpsSeq([TOKEN, 200], item, [data, 200], item, [data, 200]);
+    for (const output_path of ["sample.bin", join(dir, "photo.png")]) {
+      const params = { item_id: ITEM.id, output_path };
+      expect(resultText(await download.execute("id", params)).ok).toBe(true);
+      const file = resolve(dir, output_path);
+      expect(readFileSync(file)).toEqual(data);
+      if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(resultText(await download.execute("id", params)).error).toContain("already exists");
+    }
+  });
+
+  it("confines workspace downloads and keeps the 100 MiB limit", async () => {
+    const dir = join(host.workspaceDir, "downloads");
+    mkdirSync(dir, { mode: 0o700 });
+    symlinkSync(roots.downloadRoot, join(dir, "link"));
+    const { spy } = mockHttpsSeq([TOKEN, 200], json({ ...ITEM, size: 100 * 1024 * 1024 + 1 }));
+    const run = async (downloadRoot: string, output_path: string) => {
+      const tool = (await loadTools(undefined, { downloadRoot })).m365_files_download(host);
+      return resultText(await tool.execute("id", { item_id: ITEM.id, output_path })).error;
+    };
+    for (const root of ["../download", "downloads/link", dir]) expect(await run(root, "file")).toBeTruthy();
+    for (const path of ["../file", "link/file", dir + "-other/file", dir + "/../file", join(host.workspaceDir, "file")]) {
+      expect(await run("downloads", path)).toBeTruthy();
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(await run("downloads", "large")).toContain("104857600");
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(existsSync(join(dir, "large"))).toBe(false);
   });
 
   it("never overwrites even with an explicit flag", async () => {

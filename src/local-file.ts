@@ -102,7 +102,7 @@ async function canonicalIfPresent(path: string): Promise<string> {
 
 // Check every configured account together. A local writer must never be able to
 // populate an approval directory or the source of another operation.
-export async function checkIsolation(accounts: Account[], workspace?: string): Promise<void> {
+export async function checkIsolation(accounts: Account[], workspace?: string, workspaceDownload?: string) {
   const roots: string[] = [];
   const identities: BigIntStats[] = [];
   const publications = new Set<string>();
@@ -116,12 +116,16 @@ export async function checkIsolation(accounts: Account[], workspace?: string): P
     if (published) publications.add(root);
   }
   for (const account of accounts) {
-    for (const root of Object.values(account.localTransfers ?? {})) await add(root, false);
+    for (const [key, root] of Object.entries(account.localTransfers ?? {})) {
+      // A sibling's workspace directory need not exist in the caller's workspace.
+      if (key === "downloadRoot" && !isAbsolute(root)) continue;
+      await add(root, false);
+    }
     for (const dir of account.reportDirectories ?? []) await add(dir, isPublicationDirectory(dir));
   }
-  if (!roots.length) return;
+  if (!roots.length && !workspaceDownload) return;
   const protectedPaths = [
-    workspace, process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
+    process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
     ...accounts.flatMap(a => [a.attachmentSaveDirectory, a.directTokenStatePath]),
   ];
   async function protect(path: string, state = false) {
@@ -133,17 +137,33 @@ export async function checkIsolation(accounts: Account[], workspace?: string): P
       }
     }
   }
+  if (workspace) await protect(workspace);
+  // Only the selected relative download root may be inside the workspace.
+  // It still participates in every other isolation and private-directory check.
+  let destination;
+  if (workspaceDownload && workspace) {
+    const base = await realpath(workspace);
+    destination = relativeFile(base, workspaceDownload);
+    await add(destination, false);
+    let matches = 0;
+    for (const account of accounts) {
+      const other = account.localTransfers?.downloadRoot;
+      if (other && !isAbsolute(other) && overlaps(destination, relativeFile(base, other))) matches++;
+    }
+    if (matches > 1) throw new Error("Local transfer directories must be disjoint");
+  }
   for (const path of new Set([join(homedir(), ".openclaw"), stateDirectory()])) await protect(path, true);
   for (const path of protectedPaths) if (path) await protect(path);
+  return destination;
 }
 
 type Action = "send" | "draft" | "upload";
-async function requireContext(context: TransferContext) {
+async function requireContext(context: TransferContext, workspaceDownload?: string) {
   if (!context.agent || !context.workspace || !isAbsolute(context.workspace) ||
       !(await lstat(await realpath(context.workspace))).isDirectory()) {
     throw new Error("An authenticated agent and existing agent workspace are required");
   }
-  await checkIsolation(context.accounts, context.workspace);
+  return checkIsolation(context.accounts, context.workspace, workspaceDownload);
 }
 
 async function checkParent(root: string, path: string) {
@@ -323,9 +343,12 @@ export async function readApprovedFiles(
 }
 
 export async function prepareLocalDownload(input: string, context?: TransferContext) {
-  const root = context?.roots?.downloadRoot;
-  if (!root) throw new Error("Local download transfers are disabled for this account");
-  await requireContext(context);
+  const configured = context?.roots?.downloadRoot;
+  if (!configured) throw new Error("Local download transfers are disabled for this account");
+  const destination = await requireContext(context, isAbsolute(configured) ? undefined : configured);
+  const root = destination ?? configured;
+  // Host guards may expand workspace paths. Keep the raw suffix for traversal checks.
+  if (destination && input.startsWith(root + sep)) input = input.slice(root.length + 1).split(sep).join("/");
   const path = relativeFile(root, input);
   const parent = dirname(path);
   const info = await checkParent(root, path);

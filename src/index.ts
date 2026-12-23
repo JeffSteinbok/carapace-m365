@@ -124,7 +124,7 @@ const fileSourceConfig = {
     draftRoot: privateRoot("Private absolute directory enabling approved draft attachments."),
     sendRoot: privateRoot("Private absolute directory enabling approved sent attachments."),
     uploadRoot: privateRoot("Private absolute directory enabling approved OneDrive uploads."),
-    downloadRoot: privateRoot("Private absolute directory enabling new OneDrive downloads."),
+    downloadRoot: privateRoot("Private OneDrive download directory, absolute or relative to the calling agent's workspace."),
     approvalDirectory: privateRoot("Private host-only directory of single-use outbound file references."),
   }, { additionalProperties: false })),
   localFileRoots: Type.Optional(Type.Array(Type.String(), {
@@ -904,7 +904,7 @@ const createBaseEntry = definePlugin({
       parameters: Type.Object({
         item_id: Type.Optional(Type.String({ description: "OneDrive file item ID. Mutually exclusive with path." })),
         path: Type.Optional(Type.String({ description: "OneDrive file path relative to the drive root." })),
-        output_path: Type.String({ description: "Relative destination under the configured private download directory. Parent must exist." }),
+        output_path: Type.String({ description: "Destination relative to the private download directory. Workspace downloads also accept absolute paths inside that directory. Parent must exist." }),
       }),
       async execute(params, config) {
         try {

@@ -817,6 +817,30 @@ describe("m365_calendars_fetch", () => {
     expect(data.personal).toBeDefined();
     expect(Array.isArray(data.personal.events)).toBe(true);
   });
+  it.each([
+    ["2026-12-24T00:00:00Z", "2026-12-23T00:00:00-08:00", "2026-12-24T00:00:00-08:00"],
+    ["2026-03-08T19:00:00Z", "2026-03-08T00:00:00-08:00", "2026-03-09T00:00:00-07:00"],
+    ["2026-11-01T19:00:00Z", "2026-11-01T00:00:00-07:00", "2026-11-02T00:00:00-08:00"],
+  ])("uses Pacific day boundaries for both calendars at %s", async (now, start, end) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(now));
+      const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200], [EVENTS, 200]);
+      const { api } = await loadPlugin();
+      const data = resultText(await api.tools.m365_calendars_fetch.execute("id", { days: 1 }));
+      for (const key of ["personal", "family"]) {
+        expect(data[key]).toMatchObject({ start_date: start.slice(0, 10), end_date: end.slice(0, 10) });
+      }
+      for (const call of spy.mock.calls.slice(-2)) {
+        const params = new URL(String(call[0])).searchParams;
+        expect(params.get("startDateTime")).toBe(start);
+        expect(params.get("endDateTime")).toBe(end);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("supports days_ahead and reads rolling calendar continuations", async () => {
     const next = "https://graph.microsoft.com/v1.0/me/calendars/cal-1/calendarView?$skiptoken=next";
     const spy = mockHttpsSeq(

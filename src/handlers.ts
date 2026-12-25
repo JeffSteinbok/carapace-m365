@@ -426,8 +426,8 @@ export async function fetchCalendar(
   const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value: Array<{ name: string; id: string }> };
   const calMap: Record<string, string> = {};
   for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
-  const start = new Date().toISOString().slice(0, 10);
-  const end = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  const start = todayLocalDate();
+  const end = addDays(start, days);
   // `calendars` (set by the access-control layer) narrows "all" to the readable keys.
   const keys = params.calendars ?? (calendar === "all" ? ["personal", "family"] : [calendar]);
   const results: Record<string, unknown> = {};
@@ -435,7 +435,7 @@ export async function fetchCalendar(
     const searchNames = calendarSearchNames(config, key);
     const calId = searchNames.map(n => calMap[n]).find(Boolean);
     if (!calId) { results[key] = { label: key, error: `Calendar not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] }; continue; }
-    const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", "startDateTime": `${start}T00:00:00`, "endDateTime": `${end}T00:00:00` }).toString();
+    const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", startDateTime: queryMidnight(start), endDateTime: queryMidnight(end) }).toString();
     const events = (await readCalendarView(token, `/me/calendars/${graphId(calId)}/calendarView?${qp}`)).map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
     results[key] = { label: key === "personal" ? "Personal" : "Family", count: events.length, start_date: start, end_date: end, events };
   }

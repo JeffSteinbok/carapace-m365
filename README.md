@@ -10,6 +10,8 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 `carapace-m365` package (plugin ID `m365`). The plugin is built on the
 [Carapace plugin SDK](https://github.com/JeffSteinbok/carapace-plugin-sdk).
 
+**Using a terminal?** [Run the standalone M365 CLI without OpenClaw](docs/CLI.md). The guide covers personal sign-in, broker access and JSON output.
+
 > [!WARNING]
 > Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/1_7_to_2_0.md).
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 2027-01-01 (Pacific) — Block calendar reads and changes when personal and
+  family names resolve to the same ID, including Outlook's default calendar.
+  Verify the parent calendar on every event update and deletion.
+
 - 2027-01-01 (Pacific) — Require an exact CLI command before authorization.
   Add separate opt-ins for contact phones, read-only follow-up reply checks,
   masked Pacific availability, recurring event exceptions,

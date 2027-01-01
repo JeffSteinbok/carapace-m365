@@ -51,13 +51,52 @@ it("exposes only masked calendar availability with basic calendar access", () =>
   expect(result.wire).toEqual([]);
 });
 
+it("stops a legacy update when personal and family resolve to the same calendar", () => {
+  const scope = "Calendars.ReadWrite";
+  const family = { id: "F", name: "Family" };
+  const result = invoke(scope, "", ["m365-calendars-update-event", "E", "--show-as", "free", "--json"], [
+    grant(scope), [200, family], [200, { value: [family] }], [200, { id: "E", subject: "PRIVATE_FIXTURE" }],
+  ], { M365_PERSONAL_CALENDAR_NAMES: "Family", M365_MASK_PRIVATE_FAMILY_EVENTS: "true" });
+  expect(JSON.parse(result.stdout).error).toMatch(/Ambiguous calendar/);
+  expect(result.stdout + result.stderr).not.toContain("PRIVATE_FIXTURE");
+  expect(result.wire.slice(1)).toEqual([
+    { method: "GET", url: base + "/me/events/E/calendar?$select=id,name", body: "" },
+    { method: "GET", url: base + "/me/calendars?$select=id,name,isDefaultCalendar&$top=50", body: "" },
+  ]);
+});
+
+it("blocks implicit UID queries when Outlook's default is a configured family calendar", () => {
+  const scope = "Calendars.Read";
+  const result = invoke(scope, "", ["m365-calendars-query-events", "--uid", "u", "--json"], [
+    grant(scope), [200, { value: [{ name: "Calendar", id: "C" }, { name: "Maison", id: "F", isDefaultCalendar: true }] }],
+    [200, { value: [{ id: "private-id", subject: "PRIVATE_FIXTURE" }] }],
+  ], { M365_FAMILY_CALENDAR_NAMES: "Maison" });
+  expect(JSON.parse(result.stdout).error).toMatch(/Ambiguous calendar/);
+  expect(result.stdout + result.stderr).not.toMatch(/private-id|PRIVATE_FIXTURE/);
+  expect(result.wire.map(row => row.method)).toEqual(["POST", "GET"]);
+});
+
+it("keeps private details masked for a distinct family calendar", () => {
+  const scope = "Calendars.Read";
+  const result = invoke(scope, "", ["m365-calendars-query-events", "--calendar", "family", "--after", "2027-03-14", "--json"], [
+    grant(scope), [200, { value: [{ name: "Calendar", id: "C", isDefaultCalendar: true }, { name: "Family", id: "F" }] }],
+    [200, { value: [{ id: "private-id", subject: "PRIVATE_FIXTURE", sensitivity: "private",
+      start: { dateTime: "2027-03-14T09:00:00" }, end: { dateTime: "2027-03-14T10:00:00" } }] }],
+  ], { M365_MASK_PRIVATE_FAMILY_EVENTS: "true" });
+  expect(JSON.parse(result.stdout).events).toEqual([
+    { subject: "busy (private)", start: expect.any(String), end: expect.any(String), show_as: "busy" },
+  ]);
+  expect(result.stdout + result.stderr).not.toMatch(/private-id|PRIVATE_FIXTURE/);
+  expect(result.wire[2].url).toContain("/me/calendars/F/calendarView?");
+});
+
 it("requires a response choice and routes a silent RSVP to one calendar occurrence", () => {
   const tool = "m365_calendars_rsvp";
   const scope = "Calendars.ReadWrite";
   const args = ["m365-calendars-rsvp", "personal", "E=", "occurrence", "E=", "tentative", "--json"];
   expect(invoke(scope, tool, args).wire).toEqual([]);
   const result = invoke(scope, tool, [...args, "--send-response=false"], [
-    grant(scope), [200, { value: [{ name: "Calendar", id: "C=" }] }], [200, { id: "C=" }],
+    grant(scope), [200, { value: [{ name: "Calendar", id: "C=", isDefaultCalendar: true }] }], [200, { id: "C=" }],
     [200, { id: "E=", type: "occurrence", seriesMasterId: "M", isOrganizer: false, isCancelled: false, "@odata.etag": 'W/"version"' }],
     [202, null],
   ]);

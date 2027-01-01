@@ -71,7 +71,7 @@ async function loadPlugin(pluginConfig: Record<string, unknown>) {
 const text = (r: unknown) => JSON.parse((r as { content: Array<{ text: string }> }).content[0].text);
 
 const TOKEN = JSON.stringify({ access_token: "test-token" });
-const CALENDARS = JSON.stringify({ value: [{ name: "Calendar", id: "cal-1" }, { name: "Your Family", id: "fam-1" }, { name: "Birthdays", id: "bday-1" }] });
+const CALENDARS = JSON.stringify({ value: [{ name: "Calendar", id: "cal-1", isDefaultCalendar: true }, { name: "Your Family", id: "fam-1" }, { name: "Birthdays", id: "bday-1" }] });
 const EVENTS = JSON.stringify({ value: [{ id: "evt1", subject: "Standup", start: { dateTime: "2026-05-03T17:00:00Z" }, end: { dateTime: "2026-05-03T17:30:00Z" } }] });
 
 const accessGroups = {
@@ -104,12 +104,14 @@ describe("without an access block", () => {
     expect(Object.keys(data).sort()).toEqual(["family", "personal"]);
   });
 
-  it("does not look up the event calendar before update/delete", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], ["", 204]);
+  it("verifies the parent and both roles before deletion even without an ACL", async () => {
+    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1" }), 200], [CALENDARS, 200], ["", 204]);
     const { tools } = await loadPlugin({ allowCalendarDeletion: true });
     const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
     expect(data.success).toBe(true);
-    expect(spy.mock.calls.map((c) => String(c[0]))).not.toContainEqual(expect.stringContaining("/calendar?"));
+    expect(spy.mock.calls[1][0]).toContain("/me/events/evt1/calendar?");
+    expect(spy.mock.calls[2][0]).toContain("/me/calendars?");
+    expect(spy.mock.calls[3][0]).toContain("/me/calendars/cal-1/events/evt1");
   });
 });
 
@@ -382,7 +384,7 @@ describe("calendar deletion safeguards", () => {
   });
 
   it("parses the standalone CLI's explicit true opt-in", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], ["", 204]);
+    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1" }), 200], [CALENDARS, 200], ["", 204]);
     const disabled = await loadPlugin({ allowCalendarDeletion: "false" });
     const denied = text(await disabled.tools.m365_calendars_delete_event(family).execute("id", args));
     expect(denied.error).toContain("disabled for this account");

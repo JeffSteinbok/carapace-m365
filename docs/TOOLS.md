@@ -34,6 +34,11 @@ OData string-key form and the corresponding slash-separated path are equivalent.
 `m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
 
+Every calendar tool verifies the [calendar names and Outlook default](CONFIGURATION.md#calendar-access-control)
+before reading event details or writing. If the same calendar ID matches
+both personal and family, correct the mapping before trying again. Omitting
+the calendar or supplying an event ID alone still requires this check.
+
 ### List and search results
 
 Check `truncated` before treating results as complete. Mail and task searches

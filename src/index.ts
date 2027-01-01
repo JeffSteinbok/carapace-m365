@@ -8,7 +8,6 @@ import {
   definePlugin,
   secretInputSchema,
   type ResolvedPluginConfig,
-  isAccessControlled,
   isSenderInGroup,
   type AccessConfig,
   type AccessOp,
@@ -42,7 +41,6 @@ import {
   deleteEvent,
   createMeeting,
   queryEvents,
-  resolveEventCalendar,
   getInbox,
   searchMail,
   readMessage,
@@ -720,9 +718,7 @@ const createBaseEntry = definePlugin({
         try {
           calendarEventPath(params.event_id);
           if (params.status === "cancelled") requireCalendarDeletion(config, params);
-          const denied = await eventWriteDenied(config, params.event_id, ctx);
-          if (denied) return denied;
-          return await updateEvent(resolveConfig(config), params);
+          return await updateEvent(resolveConfig(config), params, key => calendarDenied(config.access, key, "write", ctx));
         } catch (e) {
           return { error: (e as Error).message };
         }
@@ -741,9 +737,7 @@ const createBaseEntry = definePlugin({
         try {
           calendarEventPath(params.event_id);
           requireCalendarDeletion(config, params);
-          const denied = await eventWriteDenied(config, params.event_id, ctx);
-          if (denied) return denied;
-          return await deleteEvent(resolveConfig(config), params);
+          return await deleteEvent(resolveConfig(config), params, key => calendarDenied(config.access, key, "write", ctx));
         } catch (e) {
           return { error: (e as Error).message };
         }
@@ -1314,28 +1308,6 @@ export function calendarDenied(
   if (canAccess(access, CALENDARS, calendarId, op, ctx)) return;
   const target = calendarId === "personal" || calendarId === "family" ? calendarId : "other";
   return { error: `Access denied. Caller may not ${op} calendar "${target}".` };
-}
-
-/**
- * Update/delete address events by id only, so find the event's calendar first
- * and require write on it. Skip the lookup only when neither calendar ACLs
- * nor private family masking are configured.
- */
-async function eventWriteDenied(
-  config: Parameters<typeof resolveConfig>[0] & { access?: AccessConfig },
-  eventId: string,
-  ctx: ToolCallContext | undefined,
-): Promise<{ error: string } | undefined> {
-  const resolved = resolveConfig(config);
-  if (!resolved.maskPrivateFamilyEvents && !isAccessControlled(config.access, CALENDARS)) return undefined;
-  const found = await resolveEventCalendar(resolved, eventId);
-  if (found.privateSharedEvent) return { error: "Private shared events can be changed by their owner." };
-  if (found.error) return { error: `Access check failed: could not determine the calendar of this event. ${found.error}` };
-  if (!found.key) {
-    const unknownId = `other:${found.name ?? "unknown"}`;
-    return calendarDenied(config.access, unknownId, "write", ctx) ?? undefined;
-  }
-  return calendarDenied(config.access, found.key, "write", ctx);
 }
 
 // ---------------------------------------------------------------------------

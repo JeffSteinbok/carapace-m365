@@ -36,7 +36,7 @@ const json = (data: object, status = 200): MockResponse => [JSON.stringify(data)
 const grant = (scope: string) => json({ access_token: "fake", scope });
 const page = (value: object[], next?: string) => json({ value, "@odata.nextLink": next });
 const body = (wire: ReturnType<typeof mockHttpsSeq>, i: number) => JSON.parse(wire.mock.results[i].value.write.mock.calls[0][0]);
-const calendars = page([{ name: "Calendar", id: "C" }, { name: "Family", id: "F/=" }]);
+const calendars = page([{ name: "Calendar", id: "C", isDefaultCalendar: true }, { name: "Family", id: "F/=" }]);
 const parent = json({ id: "F/=" });
 const event = { id: "E=", type: "exception", seriesMasterId: "master", isOrganizer: true, isCancelled: false,
   sensitivity: "normal", "@odata.etag": 'W/"revision"' };
@@ -106,6 +106,75 @@ it("rejects missing consent, invalid dates, DST gaps and folds, and mismatched c
     [automatic, { ...away, external_audience: undefined }], [automatic, { ...away, external_audience: "everyone" }],
   ] as const) expect(await call(tools[name], params)).toHaveProperty("error");
   expect(wire).not.toHaveBeenCalled();
+});
+
+const meeting = { subject: "Check", start: "2027-07-01T12:00" };
+it.each([
+  ["m365_calendars_fetch", read, { calendar: "all" }],
+  ["m365_calendars_fetch", read, { calendar: "personal" }],
+  ["m365_calendars_query_events", read, { uid: "uid" }],
+  ["m365_calendars_query_events", read, { text: "query" }],
+  ["m365_calendars_query_events", read, { attendee: "a@example.invalid" }],
+  ["m365_calendars_query_events", read, range],
+  ["m365_calendars_query_events", read, query],
+  ["m365_calendars_create_event", write, meeting],
+  ["m365_calendars_create_meeting", write, { ...meeting, to: "a@example.invalid" }],
+  ["m365_calendars_update_event", write, { event_id: event.id, show_as: "free" }],
+  ["m365_calendars_delete_event", write, { event_id: event.id, confirm_event_id: event.id }],
+  [availability, basic, query], [instances, read, query],
+  [edit, write, { ...target, subject: "Changed" }], [cancel, write, target],
+  [rsvp, write, { ...target, response: "accept", send_response: true }],
+] as const)("rejects a secondary personal alias matching family before event access in %s (%s, %j)", async (name, scope, params) => {
+  const tools = registered({ ...profile([basic, write], [availability, instances, edit, cancel, rsvp]),
+    personalCalendarNames: ["Calendar", " FAMILY "], maskPrivateFamilyEvents: true, allowCalendarDeletion: true });
+  const lookup = name === "m365_calendars_update_event" || name === "m365_calendars_delete_event";
+  const wire = mockHttpsSeq(grant(scope), ...(lookup ? [parent] : []), calendars,
+    json({ id: "private-id", subject: "PRIVATE_FIXTURE" }));
+  const result = await call(tools[name], params);
+  expect(result).toMatchObject({ error: expect.stringMatching(/Ambiguous calendar/) });
+  expect(JSON.stringify(result)).not.toMatch(/private-id|PRIVATE_FIXTURE/);
+  expect(wire.mock.calls.slice(1).map(([url, options]) => [options.method, url])).toEqual([
+    ...(lookup ? [["GET", GRAPH_BASE + "/me/events/E%3D/calendar?$select=id,name"]] : []),
+    ["GET", GRAPH_BASE + "/me/calendars?$select=id,name,isDefaultCalendar&$top=50"],
+  ]);
+});
+
+it("blocks the legacy update before a private family subject can be returned as personal", async () => {
+  const family = { name: "Family", id: "F" };
+  const wire = mockHttpsSeq(grant(write), json(family), page([family]), json({ id: "E", subject: "PRIVATE_FIXTURE" }));
+  const tool = registered({ ...profile([write], []), personalCalendarNames: ["Family"],
+    maskPrivateFamilyEvents: true }).m365_calendars_update_event;
+  const result = await call(tool, { event_id: "E", show_as: "free" });
+  expect(result).toMatchObject({ error: expect.stringMatching(/Ambiguous calendar/) });
+  expect(JSON.stringify(result)).not.toContain("PRIVATE_FIXTURE");
+  expect(wire.mock.calls.map(([, options]) => options.method)).toEqual(["POST", "GET", "GET"]);
+});
+
+it("rejects an ID reused on another calendar page without masking or an ACL", async () => {
+  const wire = mockHttpsSeq(grant(write), parent,
+    page([{ name: "Calendar", id: "F/=", isDefaultCalendar: true }], GRAPH_BASE + "/me/calendars?%24skiptoken=next"),
+    page([{ name: "Family", id: "F/=" }]));
+  const tool = registered(profile([write], [])).m365_calendars_update_event;
+  expect(await call(tool, { event_id: event.id, subject: "Changed" }))
+    .toMatchObject({ error: expect.stringMatching(/Ambiguous calendar/) });
+  expect(wire.mock.calls.map(([, options]) => options.method)).toEqual(["POST", "GET", "GET", "GET"]);
+});
+
+it("rejects a localized family calendar that is also the implicit default for invitations", async () => {
+  const wire = mockHttpsSeq(grant(write), page([{ name: "Calendar", id: "C" }, { name: "Maison", id: "F" }]),
+    json({ id: "F" }));
+  const tool = registered({ ...profile([write], []), familyCalendarNames: ["Maison"] }).m365_calendars_create_meeting;
+  expect(await call(tool, { ...meeting, to: "a@example.invalid" })).toMatchObject({ error: expect.stringMatching(/Ambiguous/) });
+  expect(wire.mock.calls.map(([, options]) => options.method)).toEqual(["POST", "GET", "GET"]);
+  expect(wire.mock.calls[2][0]).toBe(GRAPH_BASE + "/me/calendar?$select=id");
+});
+
+it("keeps implicit queries on the verified default even with a different named personal calendar", async () => {
+  const wire = mockHttpsSeq(grant(read), page([{ name: "Kalender", id: "D=" }, { name: "Mine", id: "P" }]),
+    json({ id: "D=" }), page([]));
+  const tool = registered({ ...profile([read], []), personalCalendarNames: ["Mine"] }).m365_calendars_query_events;
+  expect(await call(tool, { uid: "u" })).toMatchObject({ events: [] });
+  expect(wire.mock.calls[3][0]).toContain("/me/calendars/D%3D/events?$filter=");
 });
 
 it("merges and clips only busy time across pages and both Pacific 01:30s, masking even unexpected fields", async () => {

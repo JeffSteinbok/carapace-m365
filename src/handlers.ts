@@ -263,18 +263,6 @@ export async function readCollection(token: string, initial: string, resource: s
   }
 }
 
-async function calendarMap(token: string) {
-  const { rows } = await readCollection(token, "/me/calendars?$select=id,name&$top=50", "calendar");
-  const map: Record<string, string> = Object.create(null);
-  for (const { name, id } of rows) {
-    if (typeof name !== "string" || typeof id !== "string" || !id) throw new Error("Invalid Microsoft Graph calendar");
-    const key = name.toLowerCase();
-    if (map[key] && map[key] !== id) throw new Error("Ambiguous calendar name. Check your calendar settings.");
-    map[key] = id;
-  }
-  return map;
-}
-
 export async function graphPost(token: string, path: string, body: unknown): Promise<unknown> {
   const bodyStr = JSON.stringify(body);
   const res = await httpPostJson(`${GRAPH_BASE}${path}`, token, bodyStr);
@@ -414,18 +402,58 @@ function formatEvent(e: Record<string, unknown>): Record<string, unknown> {
   return result;
 }
 
-function calendarSearchNames(config: OutlookCalendarConfig, key: string): string[] {
-  const extraNames = key === "personal" ? config.personalCalendarNames : config.familyCalendarNames;
-  return [...extraNames, ...CALENDAR_DEFAULTS[key]];
+const ambiguousCalendar = "Ambiguous calendar mapping. Check personal and family calendar names and the Outlook default.";
+
+// Resolve both roles together, even when ACLs allow only one. Name priority
+// selects a calendar within a role but must never override a cross-role match.
+async function calendarRoutes(token: string, config: OutlookCalendarConfig) {
+  const { rows } = await readCollection(token, "/me/calendars?$select=id,name,isDefaultCalendar&$top=50", "calendar");
+  const byName = new Map<string, string>();
+  const byId = new Map<string, string>();
+  let defaultId: string | undefined;
+  for (const { name, id, isDefaultCalendar } of rows) {
+    if (typeof name !== "string" || !name.trim() || typeof id !== "string" || !id.trim() ||
+        (isDefaultCalendar !== undefined && typeof isDefaultCalendar !== "boolean")) {
+      throw new Error("Invalid Microsoft Graph calendar");
+    }
+    const key = name.trim().toLowerCase();
+    if ((byName.has(key) && byName.get(key) !== id) || (byId.has(id) && byId.get(id) !== key)) {
+      throw new Error(ambiguousCalendar);
+    }
+    byName.set(key, id);
+    byId.set(id, key);
+    if (isDefaultCalendar) {
+      if (defaultId && defaultId !== id) throw new Error(ambiguousCalendar);
+      defaultId = id;
+    }
+  }
+
+  const matches = (names: string[]) => names.map(name => byName.get(name)).filter((id): id is string => !!id);
+  const personal = matches([...config.personalCalendarNames, ...CALENDAR_DEFAULTS.personal]);
+  const family = matches([...config.familyCalendarNames, ...CALENDAR_DEFAULTS.family]);
+  const familyIds = new Set(family);
+  if (personal.some(id => familyIds.has(id))) throw new Error(ambiguousCalendar);
+
+  // The implicit personal route is Graph's actual default, whose name can
+  // be localized or overridden. Never guess that ID from a display name.
+  if (!defaultId) {
+    const current = await graphGet(token, "/me/calendar?$select=id") as GraphRow;
+    if (typeof current.id !== "string" || !byId.has(current.id)) {
+      throw new Error("Cannot verify the default Outlook calendar");
+    }
+    defaultId = current.id;
+  }
+  if (familyIds.has(defaultId) || rows.some(row => row.id === defaultId && row.isDefaultCalendar === false)) {
+    throw new Error(ambiguousCalendar);
+  }
+  const ids = new Map([["personal", personal[0]], ["family", family[0]], ["default", defaultId]]);
+  return { ids, byId, familyIds };
 }
 
-export async function scopedCalendarPath(token: string, config: OutlookCalendarConfig, key: "personal" | "family") {
-  const map = await calendarMap(token);
-  const resolveKey = (name: string) => calendarSearchNames(config, name).map(n => map[n]).find(Boolean);
-  const selected = resolveKey(key);
-  if (!selected || selected === resolveKey(key === "family" ? "personal" : "family")) {
-    throw new Error("Calendar missing or ambiguous. Check the configured calendar names.");
-  }
+export async function scopedCalendarPath(token: string, config: OutlookCalendarConfig, key: string) {
+  const { ids } = await calendarRoutes(token, config);
+  const selected = ids.get(key);
+  if (!selected) throw new Error("Calendar not found. Check the configured calendar names.");
   return "/me/calendars/" + graphId(selected);
 }
 
@@ -477,15 +505,14 @@ export async function fetchCalendar(
   const calendar = params.calendar ?? "all";
   const days = params.days ?? 7;
   const token = await getGraphAccessToken(config, SCOPES.calendarRead);
-  const calMap = await calendarMap(token);
+  const { ids } = await calendarRoutes(token, config);
   const start = todayLocalDate();
   const end = addDays(start, days);
   // `calendars` (set by the access-control layer) narrows "all" to the readable keys.
   const keys = params.calendars ?? (calendar === "all" ? ["personal", "family"] : [calendar]);
   const results: Record<string, unknown> = {};
   for (const key of keys) {
-    const searchNames = calendarSearchNames(config, key);
-    const calId = searchNames.map(n => calMap[n]).find(Boolean);
+    const calId = ids.get(key);
     if (!calId) { results[key] = { label: key, error: "Calendar not found. Check the configured calendar names.", events: [] }; continue; }
     const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", startDateTime: queryMidnight(start), endDateTime: queryMidnight(end) }).toString();
     const events = (await readCollection(token, `/me/calendars/${graphId(calId)}/calendarView?${qp}`, "calendar")).rows.map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
@@ -530,12 +557,8 @@ export async function createEvent(
   }
 
   // Resolve calendar ID
-  let calId: string | undefined;
   const calKey = params.calendar ?? "personal";
-  const calMap = await calendarMap(token);
-  const searchNames = calendarSearchNames(config, calKey);
-  calId = searchNames.map(n => calMap[n]).find(Boolean);
-  if (!calId) return { error: "Calendar not found. Check the configured calendar names." };
+  const calendarPath = await scopedCalendarPath(token, config, calKey);
 
   const body: Record<string, unknown> = { subject: params.subject };
   if (params.is_all_day) {
@@ -562,7 +585,7 @@ export async function createEvent(
     }));
   }
 
-  const res = await httpPostJson(`${GRAPH_BASE}/me/calendars/${graphId(calId)}/events`, token, JSON.stringify(body));
+  const res = await httpPostJson(`${GRAPH_BASE}${calendarPath}/events`, token, JSON.stringify(body));
   const created = parseGraphJson(res.data) as Record<string, unknown>;
   return {
     success: true,
@@ -595,12 +618,13 @@ export interface UpdateEventParams {
 export async function updateEvent(
   config: OutlookCalendarConfig,
   params: UpdateEventParams,
+  authorize: CalendarWriteCheck,
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const eventPath = calendarEventPath(params.event_id);
-
+  const mailboxPath = calendarEventPath(params.event_id);
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
+  const eventPath = await writableEventPath(token, config, mailboxPath, authorize);
   const patch: Record<string, unknown> = {};
 
   const timezone = params.timezone ?? "America/Los_Angeles";
@@ -699,41 +723,30 @@ export async function updateEvent(
   };
 }
 
-/**
- * Which logical calendar ("personal" / "family") an event lives on.
- *
- * Used by the access-control layer before update/delete, which address events
- * by id only. Returns `{ key: undefined }` when the event's calendar is neither
- * the personal nor the family calendar, and `{ error }` when Graph cannot
- * resolve the event.
- */
-export async function resolveEventCalendar(
-  config: OutlookCalendarConfig,
-  eventId: string,
-): Promise<{ key?: string; name?: string; error?: string; privateSharedEvent?: boolean }> {
-  const authError = getAuthConfigError(config);
-  if (authError) return { error: authError };
-  const eventPath = calendarEventPath(eventId);
-  // Same scope as the write that follows, so no extra consent is needed.
-  const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
-  const cal = await graphGet(token, `${eventPath}/calendar?$select=id,name`) as {
-    id?: string; name?: string;
-  };
-  if (!cal?.id) return { error: "event or its calendar was not found" };
-  const calMap = await calendarMap(token);
-  const name = cal.name?.toLowerCase() ?? "";
-  for (const key of Object.keys(CALENDAR_DEFAULTS)) {
-    const names = calendarSearchNames(config, key);
-    const resolvedId = names.map(n => calMap[n]).find(Boolean);
-    if (resolvedId ? resolvedId === cal.id : names.includes(name)) {
-      if (key !== "family" || !config.maskPrivateFamilyEvents) return { key, name: cal.name };
-      const event = await graphGet(token, `${eventPath}?$select=sensitivity`) as {
-        sensitivity?: string;
-      };
-      return { key, name: cal.name, privateSharedEvent: !shareableSensitivity(event?.sensitivity) };
-    }
+type CalendarWriteCheck = (calendar: string) => { error: string } | undefined;
+
+// Legacy writes accept mailbox-wide event IDs. Bind every read and write
+// following the parent lookup to the same validated calendar.
+async function writableEventPath(
+  token: string, config: OutlookCalendarConfig, mailboxPath: string, authorize: CalendarWriteCheck,
+) {
+  const parent = await graphGet(token, mailboxPath + "/calendar?$select=id,name") as GraphRow;
+  const { ids, byId, familyIds } = await calendarRoutes(token, config);
+  if (typeof parent.id !== "string" || !byId.has(parent.id) ||
+      (parent.name !== undefined && (typeof parent.name !== "string" ||
+        parent.name.trim().toLowerCase() !== byId.get(parent.id)))) {
+    throw new Error("Cannot verify the event calendar");
   }
-  return { key: undefined, name: cal.name };
+  const key = parent.id === ids.get("personal") ? "personal" : parent.id === ids.get("family") ? "family" :
+    "other:" + (parent.name ?? "unknown");
+  const denied = authorize(key);
+  if (denied) throw new Error(denied.error);
+  const path = "/me/calendars/" + graphId(parent.id) + mailboxPath.slice("/me".length);
+  if (config.maskPrivateFamilyEvents && familyIds.has(parent.id)) {
+    const event = await graphGet(token, path + "?$select=sensitivity") as GraphRow;
+    if (!shareableSensitivity(event.sensitivity)) throw new Error("Private shared events can be changed by their owner.");
+  }
+  return path;
 }
 
 export interface DeleteEventParams {
@@ -743,12 +756,13 @@ export interface DeleteEventParams {
 export async function deleteEvent(
   config: OutlookCalendarConfig,
   params: DeleteEventParams,
+  authorize: CalendarWriteCheck,
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const eventPath = calendarEventPath(params.event_id);
-
+  const mailboxPath = calendarEventPath(params.event_id);
   const token = await getGraphAccessToken(config, SCOPES.calendarWrite);
+  const eventPath = await writableEventPath(token, config, mailboxPath, authorize);
   await httpRequest("DELETE", `${GRAPH_BASE}${eventPath}`, token);
   return { success: true, event_id: params.event_id };
 }
@@ -804,7 +818,8 @@ export async function createMeeting(
     ...(params.description ? { body: { contentType: "Text", content: params.description } } : {}),
   };
 
-  const res = await httpPostJson(`${GRAPH_BASE}/me/events`, token, JSON.stringify(body));
+  const calendarPath = await scopedCalendarPath(token, config, "default");
+  const res = await httpPostJson(`${GRAPH_BASE}${calendarPath}/events`, token, JSON.stringify(body));
   const created = parseGraphJson(res.data) as Record<string, unknown>;
   return {
     ok: true,
@@ -884,17 +899,8 @@ export async function queryEvents(
 
   const esc = (s: string) => s.replace(/'/g, "''");
 
-  // An explicit calendar scopes every query mode (uid, date range, text) to that
-  // calendar; without one, queries hit the default calendar (/me/events).
-  let calendarBase = "/me";
-  if (params.calendar && params.calendar !== "default") {
-    const calMap = await calendarMap(token);
-    const calId = calendarSearchNames(config, params.calendar).map(n => calMap[n]).find(Boolean);
-    if (!calId) {
-      return { error: "Calendar not found. Check the configured calendar names.", events: [] };
-    }
-    calendarBase = `/me/calendars/${graphId(calId)}`;
-  }
+  // Pin every query mode to the checked ID, including the implicit default.
+  const calendarBase = await scopedCalendarPath(token, config, params.calendar ?? "default");
 
   if (params.calendar === "family" && config.maskPrivateFamilyEvents &&
       (params.uid || params.text || params.attendee)) {

@@ -35,7 +35,8 @@ const MESSAGES = JSON.stringify({
     { id: "msg2", subject: "Re: Hello", from: { emailAddress: { name: "Bob", address: "bob@test.com" } }, receivedDateTime: "2026-05-02T09:00:00Z", isRead: true, hasAttachments: false, bodyPreview: "Thanks" },
   ],
 });
-const CALENDARS = JSON.stringify({ value: [{ name: "Calendar", id: "cal-1" }, { name: "Your Family", id: "fam-1" }] });
+const DEFAULT_CALENDAR = { name: "Calendar", id: "cal-1", isDefaultCalendar: true };
+const CALENDARS = JSON.stringify({ value: [DEFAULT_CALENDAR, { name: "Your Family", id: "fam-1" }] });
 const EVENTS = JSON.stringify({
   value: [{
     id: "evt1", subject: "Team Standup",
@@ -112,12 +113,18 @@ describe("plugin entry", () => {
   it("keeps every possible tool in the manifest contract", async () => {
     const { entry } = await loadPlugin();
     expect(entry.contracts?.tools.sort()).toEqual([
+      "m365_calendars_cancel",
       "m365_calendars_create_event",
       "m365_calendars_create_meeting",
       "m365_calendars_delete_event",
+      "m365_calendars_edit",
       "m365_calendars_fetch",
+      "m365_calendars_free_busy",
+      "m365_calendars_instances",
       "m365_calendars_query_events",
+      "m365_calendars_rsvp",
       "m365_calendars_update_event",
+      "m365_contacts_lookup_phone",
       "m365_contacts_search",
       "m365_files_create_folder",
       "m365_files_delete",
@@ -128,6 +135,7 @@ describe("plugin entry", () => {
       "m365_files_read",
       "m365_files_search",
       "m365_files_upload",
+      "m365_mail_check_reply",
       "m365_mail_delete",
       "m365_mail_edit_draft",
       "m365_mail_flag",
@@ -150,6 +158,12 @@ describe("plugin entry", () => {
       "m365_mail_send",
       "m365_mail_send_draft",
       "m365_mail_thread",
+      "m365_mailbox_categories_create",
+      "m365_mailbox_categories_delete",
+      "m365_mailbox_categories_list",
+      "m365_mailbox_categories_update",
+      "m365_mailbox_disable_auto_replies",
+      "m365_mailbox_get_auto_replies",
       "m365_mailbox_rules_create",
       "m365_mailbox_rules_delete",
       "m365_mailbox_rules_disable",
@@ -157,6 +171,7 @@ describe("plugin entry", () => {
       "m365_mailbox_rules_get",
       "m365_mailbox_rules_list",
       "m365_mailbox_rules_update",
+      "m365_mailbox_schedule_auto_replies",
       "m365_tasks_checklist_create",
       "m365_tasks_checklist_delete",
       "m365_tasks_checklist_list",
@@ -1031,7 +1046,7 @@ describe("m365_calendars_create_meeting", () => {
       end: { dateTime: "2026-08-01T17:30:00.0000000", timeZone: "UTC" },
       webLink: "https://outlook.live.com/owa/?itemid=mtg-1",
     });
-    mockHttpsSeq([TOKEN, 200], [CREATED, 201]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [CREATED, 201]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_create_meeting"].execute("id", {
       to: "guest@example.invalid",
@@ -1042,6 +1057,7 @@ describe("m365_calendars_create_meeting", () => {
     expect(data.ok).toBe(true);
     expect(data.subject).toBe("Team Sync");
     expect(data.id).toBe("mtg-1");
+    expect(spy.mock.calls[2][0]).toContain("/me/calendars/cal-1/events");
   });
 });
 
@@ -1086,8 +1102,11 @@ describe("all-day and free/busy", () => {
     expect(lastBody(spy).showAs).toBe("oof");
   });
 
+  const parent: MockResponse = [JSON.stringify(DEFAULT_CALENDAR), 200];
+  const lookup: MockResponse = [CALENDARS, 200];
+
   it("sets free/busy without cancelling the event", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "e1" }), 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], parent, lookup, [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", show_as: "free" });
     const body = lastBody(spy);
@@ -1098,7 +1117,7 @@ describe("all-day and free/busy", () => {
   it("preserves the span when converting a multi-day event to all-day", async () => {
     // 09-19T00:00 -> 09-23T00:00 covers 19..22 (end midnight is exclusive).
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-23T00:00:00" } });
-    const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], parent, lookup, [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
     const req = spy.mock.results.at(-1)?.value as { write: { mock: { calls: unknown[][] } } };
@@ -1111,16 +1130,16 @@ describe("all-day and free/busy", () => {
     // Without Prefer, Graph answers in UTC and the exclusive-end correction
     // silently shifts multi-day events one day later.
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-23T00:00:00" } });
-    const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], parent, lookup, [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
-    const readOpts = spy.mock.calls[1]?.[1] as { headers: Record<string, string> };
+    const readOpts = spy.mock.calls[3]?.[1] as { headers: Record<string, string> };
     expect(readOpts.headers.Prefer).toBe('outlook.timezone="America/Los_Angeles"');
   });
 
   it("converts an existing timed event to all-day using its current date", async () => {
     const current = JSON.stringify({ start: { dateTime: "2027-09-19T00:00:00" }, end: { dateTime: "2027-09-20T00:00:00" } });
-    const spy = mockHttpsSeq([TOKEN, 200], [current, 200], [JSON.stringify({ id: "e1" }), 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], parent, lookup, [current, 200], [JSON.stringify({ id: "e1" }), 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_update_event"].execute("id", { event_id: "e1", is_all_day: true });
     const body = lastBody(spy);
@@ -1137,17 +1156,14 @@ describe("all-day and free/busy", () => {
 
 describe("m365_calendars_query_events", () => {
   it("returns events matching text filter", async () => {
-    // Mock order matters: token, then the /me/events response. (This previously
-    // fed the calendar-folder list in as events, so the text filter "passed"
-    // on two "No subject" entries.)
-    mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", { text: "Standup" })) as { count: number };
     expect(data.count).toBeGreaterThan(0);
   });
 
   it("excludes events that do not match the text filter", async () => {
-    mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", { text: "Nonexistent" })) as { count: number };
     expect(data.count).toBe(0);
@@ -1165,7 +1181,7 @@ describe("m365_calendars_query_events", () => {
       { ...seed, id: "unknown-id", subject: "unknown title", CLASS: "PUBLIC" },
       { ...seed, sensitivity: "normal", id: "normal-id", subject: "normal title" },
     ];
-    mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [{ name: "Your Family", id: "family-id" }] }), 200],
+    mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [DEFAULT_CALENDAR, { name: "Your Family", id: "family-id" }] }), 200],
       [JSON.stringify({ value: rows }), 200]);
     const data = await queryEvents(resolveConfig({ maskPrivateFamilyEvents: true }), {
       calendar: "family", after: "2026-05-03", before: "2026-05-03",
@@ -1179,7 +1195,7 @@ describe("m365_calendars_query_events", () => {
   it("passes the Graph privacy marker through date-based event queries", async () => {
     const fixture = JSON.parse(EVENTS);
     fixture.value[0].sensitivity = "private";
-    const httpsRequest = mockHttpsSeq([TOKEN, 200], [JSON.stringify(fixture), 200]);
+    const httpsRequest = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify(fixture), 200]);
     const { api } = await loadPlugin();
     const result = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-03", before: "2026-05-03",
@@ -1189,15 +1205,15 @@ describe("m365_calendars_query_events", () => {
   });
 
   it("queries a date range via calendarView with an inclusive end day", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-01", before: "2026-05-03",
     })) as { start_date: string; end_date: string; count: number };
 
     const url = String(spy.mock.calls.at(-1)?.[0]);
-    expect(url).toContain("/me/calendarView");
-    expect(url).not.toContain("/me/events");
+    expect(url).toContain("/me/calendars/cal-1/calendarView");
+    expect(url).not.toContain("/me/calendars/cal-1/events");
     expect(decodeURIComponent(url)).toContain("startDateTime=2026-05-01T00:00:00-07:00");
     // `before` is inclusive, so the half-open window ends at the next midnight.
     expect(decodeURIComponent(url)).toContain("endDateTime=2026-05-04T00:00:00-07:00");
@@ -1207,7 +1223,7 @@ describe("m365_calendars_query_events", () => {
   });
 
   it("treats after === before as a single-day query", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_query_events"].execute("id", { after: "2026-05-03", before: "2026-05-03" });
     const url = decodeURIComponent(String(spy.mock.calls.at(-1)?.[0]));
@@ -1216,18 +1232,18 @@ describe("m365_calendars_query_events", () => {
   });
 
   it("requests results in the calendar timezone", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_query_events"].execute("id", { after: "2026-05-01" });
     const opts = spy.mock.calls.at(-1)?.[1] as { headers: Record<string, string> };
     expect(opts.headers.Prefer).toBe('outlook.timezone="America/Los_Angeles"');
   });
 
-  it("still uses /me/events when no date bounds are given", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+  it("pins undated queries to the default calendar", async () => {
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     await api.tools["m365_calendars_query_events"].execute("id", { text: "Standup" });
-    expect(String(spy.mock.calls.at(-1)?.[0])).toContain("/me/events");
+    expect(String(spy.mock.calls.at(-1)?.[0])).toContain("/me/calendars/cal-1/events");
   });
 
   it("queries a named calendar by resolving its id", async () => {
@@ -1248,7 +1264,7 @@ describe("m365_calendars_query_events", () => {
   it("follows the OData key path Graph returns for a wide family query", async () => {
     const fixture = JSON.parse(readFileSync(new URL("./fixtures/graph-calendar-continuation.json", import.meta.url), "utf8"));
     const next = fixture["@odata.nextLink"];
-    const calendars = JSON.stringify({ value: [{ name: "Your Family", id: fixture.calendarId }] });
+    const calendars = JSON.stringify({ value: [DEFAULT_CALENDAR, { name: "Your Family", id: fixture.calendarId }] });
     const spy = mockHttpsSeq(
       [TOKEN, 200], [calendars, 200],
       [JSON.stringify({ value: [], "@odata.nextLink": next }), 200], [EVENTS, 200],
@@ -1268,7 +1284,7 @@ describe("m365_calendars_query_events", () => {
   });
 
   it("rejects a continuation for a calendar whose ID differs only in case", async () => {
-    const calendars = JSON.stringify({ value: [{ name: "Your Family", id: "ABCd" }] });
+    const calendars = JSON.stringify({ value: [DEFAULT_CALENDAR, { name: "Your Family", id: "ABCd" }] });
     const next = "https://graph.microsoft.com/v1.0/me/calendars('ABCD')/calendarView?$skiptoken=next";
     const spy = mockHttpsSeq(
       [TOKEN, 200], [calendars, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200],
@@ -1282,41 +1298,41 @@ describe("m365_calendars_query_events", () => {
   });
 
   it.each([
-    "https://example.invalid/v1.0/me/calendarView?$skiptoken=next",
+    "https://example.invalid/v1.0/me/calendars/cal-1/calendarView?$skiptoken=next",
     "https://graph.microsoft.com/v1.0/me/events?$skiptoken=next",
-    "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=next#",
+    "https://graph.microsoft.com/v1.0/me/calendars/cal-1/calendarView?$skiptoken=next#",
   ])("rejects an unsafe calendar continuation %s before requesting it", async (next) => {
-    const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [JSON.stringify({ value: [], "@odata.nextLink": next }), 200]);
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("invalid calendar continuation link");
-    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
   it("rejects a calendar continuation cycle", async () => {
-    const next = "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=next";
+    const next = "https://graph.microsoft.com/v1.0/me/calendars/cal-1/calendarView?$skiptoken=next";
     const page = JSON.stringify({ value: [], "@odata.nextLink": next });
-    const spy = mockHttpsSeq([TOKEN, 200], [page, 200], [page, 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [page, 200], [page, 200]);
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("repeated a calendar continuation link");
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(4);
   });
 
   it("stops after 50 calendar pages even when every continuation is unique", async () => {
     const pages = Array.from({ length: 50 }, (_, index): [string, number] => [
-      JSON.stringify({ value: [], "@odata.nextLink": `https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=${index}` }),
+      JSON.stringify({ value: [], "@odata.nextLink": `https://graph.microsoft.com/v1.0/me/calendars/cal-1/calendarView?$skiptoken=${index}` }),
       200,
     ]);
-    const spy = mockHttpsSeq([TOKEN, 200], ...pages);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], ...pages);
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain("50-page limit");
-    expect(spy).toHaveBeenCalledTimes(51);
+    expect(spy).toHaveBeenCalledTimes(52);
   });
 
   it("uses the Pacific offset at each boundary of a DST-spanning range", async () => {
-    const spy = mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    const spy = mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     await api.tools.m365_calendars_query_events.execute("id", { after: "2027-03-14", before: "2027-03-14" });
     const { searchParams } = new URL(String(spy.mock.calls.at(-1)?.[0]));
@@ -1341,14 +1357,14 @@ describe("m365_calendars_query_events", () => {
     [429, "{}", "HTTP 429"],
     [200, "{}", "did not return a calendar page"],
   ])("reports calendar page failures with HTTP status %i", async (status, body, error) => {
-    mockHttpsSeq([TOKEN, 200], ...Array(status === 429 ? 3 : 1).fill([body, status]));
+    mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], ...Array(status === 429 ? 3 : 1).fill([body, status]));
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_calendars_query_events.execute("id", { after: "2027-02-01" }));
     expect(result.error).toContain(error);
   });
 
   it("hides unrelated calendars when the requested one is missing", async () => {
-    const unknownCals = JSON.stringify({ value: [{ name: "Work", id: "w-1" }] });
+    const unknownCals = JSON.stringify({ value: [{ name: "Work", id: "w-1", isDefaultCalendar: true }] });
     mockHttpsSeq([TOKEN, 200], [unknownCals, 200]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
@@ -1359,7 +1375,7 @@ describe("m365_calendars_query_events", () => {
   });
 
   it("filters a date-range result by attendee", async () => {
-    mockHttpsSeq([TOKEN, 200], [EVENTS, 200]);
+    mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200]);
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["m365_calendars_query_events"].execute("id", {
       after: "2026-05-01", before: "2026-05-03", attendee: "nobody@test.com",
@@ -1453,7 +1469,7 @@ describe("outlook tasks", () => {
 
 it("escapes calendar IDs and confines the exact UID filter to one parameter", async () => {
   const uid = "a'&$expand=attachments#";
-  const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [{ id: "a/b?", name: "Calendar" }] }), 200], [EVENTS, 200]);
+  const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [{ id: "a/b?", name: "Calendar", isDefaultCalendar: true }] }), 200], [EVENTS, 200]);
   const { api } = await loadPlugin();
   await api.tools.m365_calendars_query_events.execute("id", { calendar: "personal", uid });
   const url = new URL(String(spy.mock.calls[2][0]));

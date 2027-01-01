@@ -48,8 +48,9 @@ permissions**, select only the capabilities you intend to use:
 | `Mail.Read` | Read mail and receive inbox webhooks | `Mail.Read` |
 | `Mail.ReadWrite` | Move/flag/manage mail; also enables reads | `Mail.ReadWrite` |
 | `Mail.Send` | Send/reply/forward | `Mail.Send` |
-| `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
-| `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `MailboxSettings.Read` | Inspect Inbox rules, master categories and automatic replies | `MailboxSettings.Read` |
+| `MailboxSettings.ReadWrite` | Change rules, categories and automatic replies | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `Calendars.ReadBasic` | Masked personal and family availability | `Calendars.ReadBasic` |
 | `Calendars.Read` | Read calendars | `Calendars.Read` |
 | `Calendars.ReadWrite` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read To Do tasks | `Tasks.Read` |
@@ -62,6 +63,9 @@ Version 2 uses these names for local feature selection. Login requests both
 ReadWrite and Read for each writer. Mail.Send stays independent. Consent
 does not replace per-account tool policy or local authorization. Mailbox
 settings grants apply more broadly than Inbox rules.
+
+Add `Calendars.ReadBasic` explicitly for masked free/busy even if you
+already use `Calendars.Read`.
 
 Do not add `.All` application permissions. This integration uses delegated
 permissions as the signed-in user.

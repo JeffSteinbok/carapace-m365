@@ -192,7 +192,8 @@ it("denies a partial broker grant before Graph, even when another feature is ena
 it("preserves calendar scope for paged calendar lookup and UID results", async () => {
   const calendars = next("/me/calendars");
   const events = next("/me/calendars(%27other=%27)/events");
-  const wire = mockHttpsSeq(grant("Calendars.Read"), page([], calendars), page([{ name: "Family", id: "other=" }]),
+  const wire = mockHttpsSeq(grant("Calendars.Read"), page([{ name: "Calendar", id: "C", isDefaultCalendar: true }], calendars),
+    page([{ name: "Family", id: "other=" }]),
     page([], events), page([{ id: "event" }]));
   const tool = registered({ ...broker(), features: ["Calendars.Read"] }).m365_calendars_query_events;
   const result = await tool.execute("id", { calendar: "family", uid: "uid" });

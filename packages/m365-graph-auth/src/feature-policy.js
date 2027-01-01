@@ -23,6 +23,10 @@ const FEATURE_POLICY = /** @type {const} */ ({
     scopes: ["MailboxSettings.ReadWrite"],
     implies: ["MailboxSettings.Read"],
   },
+  "Calendars.ReadBasic": {
+    scopes: ["Calendars.ReadBasic"],
+    implies: [],
+  },
   "Calendars.Read": {
     scopes: ["Calendars.Read"],
     implies: [],

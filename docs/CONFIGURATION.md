@@ -14,6 +14,7 @@
 | `optionalTools` | `M365_OPTIONAL_TOOLS` (CLI) | Individual [additional tools](#optional-tools), all off by default |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
+| `maskPrivateFamilyEvents` | `M365_MASK_PRIVATE_FAMILY_EVENTS` (CLI) | Mask private family entries, including missing sensitivity, and protect them against targeted changes |
 | `mailSignature` | `M365_MAIL_SIGNATURE` (CLI JSON) | Optional [account signature](#mail-signatures) |
 | `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
 | `localTransfers` | Off | [Per-account local file permissions](#local-file-transfers) |
@@ -41,6 +42,15 @@ complete delegated grants. To add `Contacts.Read`, update the app registration
 and follow [owner consent and rotation](../README.md#rotate-an-existing-mailbox)
 with all required features. Tool names belong only in the plugin or CLI.
 Removing a name disables that tool without revoking the underlying permissions.
+
+For [calendar](TOOLS.md#optional-calendar-tools) and
+[mailbox settings](TOOLS.md#optional-mailbox-settings) operations, add only
+the individual names you need. Keep existing features when extending an
+account. New permissions need matching delegated consent, login and broker
+configuration. `Calendars.ReadBasic` is independent of calendar reads and
+writes. A profile with just this feature can use masked free/busy without
+exposing the full event tools. Mailbox settings permissions also cover Inbox
+rules. Review agent assignments and rule policy before enabling them.
 
 ## Mail signatures
 
@@ -270,6 +280,20 @@ Pass the original absolute path in either tool, for example
 
 ## Calendar access control
 
+Keep personal and family names distinct. The plugin checks the whole calendar
+list on every call, even without access rules or private-event masking. It
+matches configured names first, then the built-in names `Calendar` and
+`Personal` for personal calendars and `Family V2`, `Your Family` and `Family`
+for family calendars. Matching ignores case and surrounding whitespace.
+
+If any name matches both roles, an ID has conflicting names, or Outlook's
+default calendar matches a family name, all calendar tools stop before
+reading event details or changing events. This includes lower-priority
+matches. Remove overlapping aliases or rename the calendars in Outlook.
+Queries without a calendar and meeting invitations use Outlook's actual
+default ID. If the list doesn't identify it, the plugin checks
+`GET /me/calendar?$select=id`. An unverifiable default stops the call.
+
 Add an `access` block to restrict which agents and verified senders can read
 or write each calendar. The calendar ids are `personal` (the default calendar)
 and `family`. The rules come from
@@ -308,11 +332,13 @@ How each tool is checked:
 
 | Tool | Check |
 |---|---|
-| `m365_calendars_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. It errors only when none are readable |
+| `m365_calendars_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. Access is denied when none are readable |
+| `m365_calendars_free_busy`, `m365_calendars_instances` | read on the selected calendar |
+| `m365_calendars_edit`, `m365_calendars_cancel`, `m365_calendars_rsvp` | write on the selected calendar, verified against the event parent. Cancellation also requires `allowCalendarDeletion` |
 | `m365_calendars_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
 | `m365_calendars_create_event` | write on `calendar` (default `personal`) |
 | `m365_calendars_create_meeting` | write on `personal` |
-| `m365_calendars_update_event`, `m365_calendars_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
+| `m365_calendars_update_event`, `m365_calendars_delete_event` | Always verify the parent via `GET /me/events/{id}/calendar` and require write access to that calendar. With access rules, other calendars require an explicit `other:<name>` grant. Deletion and cancellation also require the safeguards above |
 
 Denials omit the sender, agent and unrelated calendar names. The standalone
 CLI uses one environment-configured account without a host identity. It

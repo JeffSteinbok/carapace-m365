@@ -50,7 +50,7 @@ permissions**, select only the capabilities you intend to use:
 | `Mail.Send` | Send/reply/forward | `Mail.Send` |
 | `MailboxSettings.Read` | Inspect Inbox rules, master categories and automatic replies | `MailboxSettings.Read` |
 | `MailboxSettings.ReadWrite` | Change rules, categories and automatic replies | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
-| `Calendars.ReadBasic` | Masked availability and organizational schedules | `Calendars.ReadBasic` |
+| `Calendars.ReadBasic` | Masked personal and family availability | `Calendars.ReadBasic` |
 | `Calendars.Read` | Read calendars | `Calendars.Read` |
 | `Calendars.ReadWrite` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read To Do tasks | `Tasks.Read` |
@@ -64,11 +64,8 @@ ReadWrite and Read for each writer. Mail.Send stays independent. Consent
 does not replace per-account tool policy or local authorization. Mailbox
 settings grants apply more broadly than Inbox rules.
 
-Add `Calendars.ReadBasic` explicitly for the availability tools even if you
-already use `Calendars.Read`. To query other people's schedules, use a
-work or school registration, `organizations` or the specific organization's
-tenant, and a separate [work profile](CONFIGURATION.md#work-availability).
-The mixed `common` authority cannot establish eligibility for this operation.
+Add `Calendars.ReadBasic` explicitly for masked free/busy even if you
+already use `Calendars.Read`.
 
 Do not add `.All` application permissions. This integration uses delegated
 permissions as the signed-in user.

@@ -260,18 +260,6 @@ export function getDisallowedGraphScopes(requestedScopes, features) {
 
 export const PERSONAL_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
 
-/** Only organizational authorities qualify. Exclude the consumer directory
- * even when specified by ID, and never infer account type from email or alias.
- * @param {string | undefined} tenant */
-export function isWorkTenant(tenant) {
-  const value = tenant?.toLowerCase() ?? "";
-  return value !== "9188040d-6c67-4c5b-b112-36a304b66dad" && (
-    value === "organizations" ||
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value) ||
-    /^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/.test(value)
-  );
-}
-
 /** @param {string} tenant @param {string} clientId */
 export function checkMicrosoftApp(tenant, clientId) {
   if (!/^[a-z0-9][a-z0-9.-]*$/i.test(tenant) || !clientId?.trim()) {

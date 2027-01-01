@@ -28,7 +28,7 @@ it.each([
   expect(result.wire).toEqual([]);
 });
 
-const grant = (scope: string, work_tenant = false) => [200, { access_token: "synthetic", scope, work_tenant }];
+const grant = (scope: string) => [200, { access_token: "synthetic", scope }];
 const base = "https://graph.microsoft.com/v1.0";
 
 it("checks the full command after an explicit JSON option and limits phone fields to their own opt-in", () => {
@@ -44,27 +44,11 @@ it("checks the full command after an explicit JSON option and limits phone field
   ]);
 });
 
-it("requires a work profile and exact scope before calling getSchedule", () => {
-  const tool = "m365_calendars_get_schedule";
-  const args = ["m365-calendars-get-schedule", "2027-03-14", "2027-03-14", "sam@example.org", "--json"];
-  const scope = "Calendars.ReadBasic";
-  const work = { M365_ACCOUNT_TYPE: "work" };
-  expect(invoke(scope, tool, args).wire).toEqual([]);
-  expect(invoke("Calendars.ReadWrite", tool, args, [], work).wire).toEqual([]);
-  const result = invoke(scope, tool, args, [grant(scope, true), [200, {
-    value: [{ scheduleId: "SAM@example.org", availabilityView: "00021" + "0".repeat(41),
-      scheduleItems: [{ subject: "private" }] }],
-  }]], work);
-  expect(result.wire).toEqual([
-    { url: "https://broker.invalid/token", method: "POST", body: { scopes: [scope] } },
-    { url: base + "/me/calendar/getSchedule", method: "POST", body: {
-      startTime: { dateTime: "2027-03-14T08:00:00", timeZone: "UTC" },
-      endTime: { dateTime: "2027-03-15T07:00:00", timeZone: "UTC" },
-      schedules: ["sam@example.org"], availabilityViewInterval: 30,
-    } },
-  ]);
-  expect(JSON.parse(result.stdout).schedules).toEqual([{ address: "sam@example.org", status: "known",
-    busy: [{ start: "2027-03-14T01:30:00-08:00", end: "2027-03-14T03:30:00-07:00" }] }]);
+it("exposes only masked calendar availability with basic calendar access", () => {
+  const result = invoke("Calendars.ReadBasic", "m365_calendars_free_busy", ["--help"]);
+  expect(result.status).toBe(0);
+  expect(result.stdout.match(/m365-calendars-[a-z-]+/g)).toEqual(["m365-calendars-free-busy"]);
+  expect(result.wire).toEqual([]);
 });
 
 it("requires a response choice and routes a silent RSVP to one calendar occurrence", () => {

@@ -10,7 +10,6 @@ const write = "Calendars.ReadWrite";
 const settings = "MailboxSettings.Read";
 const manage = "MailboxSettings.ReadWrite";
 const availability = "m365_calendars_free_busy";
-const schedule = "m365_calendars_get_schedule";
 const instances = "m365_calendars_instances";
 const edit = "m365_calendars_edit";
 const cancel = "m365_calendars_cancel";
@@ -34,7 +33,7 @@ function registered(config: object) {
 }
 const call = async (tool: PluginTool, params: object) => (await tool.execute("call", params)).details;
 const json = (data: object, status = 200): MockResponse => [JSON.stringify(data), status];
-const grant = (scope: string, work_tenant = false) => json({ access_token: "fake", scope, work_tenant });
+const grant = (scope: string) => json({ access_token: "fake", scope });
 const page = (value: object[], next?: string) => json({ value, "@odata.nextLink": next });
 const body = (wire: ReturnType<typeof mockHttpsSeq>, i: number) => JSON.parse(wire.mock.results[i].value.write.mock.calls[0][0]);
 const calendars = page([{ name: "Calendar", id: "C" }, { name: "Family", id: "F/=" }]);
@@ -47,7 +46,6 @@ const next = GRAPH_BASE + "/me/calendars(%27F%2F=%27)/calendarView?%24skiptoken=
 const target = { calendar: "family", event_id: "E=", confirm_event_id: "E=", target: "occurrence" };
 const range = { after: "2027-11-07", before: "2027-11-07" };
 const query = { calendar: "family", ...range };
-const schedules = { ...range, schedules: ["a@example.org", "b@example.org", "c@example.org"] };
 const when = (hour: string) => ({ dateTime: "2027-11-07T" + hour + ":00.0000000", timeZone: "UTC" });
 const times = { start: when("08:30"), end: when("09:30") };
 const away = { start: "2030-03-10T01:00", end: "2030-03-10T04:00", internal_message: "Away", external_audience: "none" };
@@ -61,21 +59,16 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("requires individual opt-ins, the exact feature and an explicitly supported work profile", async () => {
+it("requires individual opt-ins and the exact feature on each account", async () => {
   const wire = mockHttpsSeq();
-  for (const tenant of ["consumers", "common", "", "9188040d-6c67-4c5b-b112-36a304b66dad"]) {
-    expect(registered({ tenant, accountType: "work", features: [basic], optionalTools: [schedule] })[schedule]).toBeUndefined();
-  }
-  const home = { ...profile([basic], [schedule, availability]), agents: ["home"] };
-  const work = { ...profile([basic], [schedule]), agents: ["work"], accountType: "work" };
-  const tools = registered({ accountType: "work", accounts: { home, work } });
-  expect(tools[schedule]({ agentId: "home" })).toBeNull();
-  expect(tools[availability]({ agentId: "work" })).toBeNull();
-  const bound = tools[schedule]({ agentId: "work" })!;
-  expect(await call(bound, { ...schedules, accountType: "work" })).toHaveProperty("error");
-  expect(await call(bound, { ...schedules, schedules: ["A@example.org", "a@example.org"] })).toHaveProperty("error");
-  work.accountType = "personal";
-  expect(await call(bound, schedules)).toHaveProperty("error");
+  const home = { ...profile([basic], [availability]), agents: ["home"] };
+  const other = { ...profile([basic], []), agents: ["other"] };
+  const tools = registered({ accounts: { home, other } });
+  expect(Object.keys(tools)).toEqual([availability]);
+  expect(tools[availability]({ agentId: "other" })).toBeNull();
+  const bound = tools[availability]({ agentId: "home" })!;
+  home.optionalTools = [];
+  expect(await call(bound, query)).toHaveProperty("error");
   expect(registered(profile([write], [availability]))[availability]).toBeUndefined();
   expect(registered(profile([settings], [automatic]))[automatic]).toBeUndefined();
   expect(registered(profile([manage], [inspect]))[automatic]).toBeUndefined();
@@ -86,11 +79,11 @@ it("requires individual opt-ins, the exact feature and an explicitly supported w
 
 it("enforces calendar and caller grants before auth even with cancellation enabled", async () => {
   const wire = mockHttpsSeq();
-  const tools = registered({ ...profile([basic, write], [availability, schedule, instances, edit, cancel, rsvp]),
-    accountType: "work", allowCalendarDeletion: true, access: { calendars: {
+  const tools = registered({ ...profile([basic, write], [availability, instances, edit, cancel, rsvp]),
+    allowCalendarDeletion: true, access: { calendars: {
       family: { read: [{ agent: "owner" }], write: [{ agent: "owner" }] },
     } } });
-  for (const [name, params] of [[availability, query], [instances, query], [schedule, schedules],
+  for (const [name, params] of [[availability, query], [instances, query],
     [edit, { ...target, subject: "Changed" }], [cancel, target], [rsvp, { ...target, response: "accept", send_response: true }]] as const) {
     expect(await call(tools[name]({ agentId: "guest" })!, params)).toMatchObject({ error: expect.stringMatching(/denied/) });
   }
@@ -137,27 +130,6 @@ it("rejects a cross-calendar continuation instead of reporting gaps as free", as
   const wire = mockHttpsSeq(grant(basic), calendars, page([], next.replace("F%2F=", "C")));
   expect(await call(registered(profile([basic], [availability]))[availability], query))
     .toMatchObject({ error: expect.stringMatching(/continuation/) });
-  expect(wire).toHaveBeenCalledTimes(3);
-});
-
-it("requires broker confirmation even when a same-scope personal token was cached", async () => {
-  const wire = mockHttpsSeq(grant(basic), calendars, page([]));
-  const tools = registered({ ...profile([basic], [availability, schedule]), accountType: "work" });
-  expect(await call(tools[availability], query)).toHaveProperty("busy");
-  expect(await call(tools[schedule], schedules)).toMatchObject({ error: expect.stringMatching(/work tenant/) });
-  expect(wire).toHaveBeenCalledTimes(3);
-});
-
-it("returns unknown for absent, erroneous or incomplete work schedules and never retries the POST", async () => {
-  const wire = mockHttpsSeq(grant(basic, true),
-    page([{ scheduleId: "a@example.org", availabilityView: "0" },
-      { scheduleId: "b@example.org", error: { message: "secret" }, availabilityView: "0".repeat(50) }]),
-    json({ error: "private" }, 503));
-  const work = { ...profile([basic], [schedule]), agents: ["agent"], accountType: "work" };
-  const tool = registered({ accounts: { work } })[schedule]({ agentId: "agent" })!;
-  expect(await call(tool, schedules)).toEqual({ ...range, schedules: schedules.schedules.map(address => ({ address, status: "unknown" })) });
-  expect(wire.mock.calls[0][0]).toBe(work.tokenBrokerUrl);
-  expect(await call(tool, schedules)).toMatchObject({ error: expect.stringMatching(/503/) });
   expect(wire).toHaveBeenCalledTimes(3);
 });
 

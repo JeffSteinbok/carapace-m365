@@ -119,7 +119,6 @@ describe("plugin entry", () => {
       "m365_calendars_edit",
       "m365_calendars_fetch",
       "m365_calendars_free_busy",
-      "m365_calendars_get_schedule",
       "m365_calendars_instances",
       "m365_calendars_query_events",
       "m365_calendars_rsvp",

@@ -351,7 +351,7 @@ Choose the narrowest delegated permission that supports the desired operation.
 | `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
 | `MailboxSettings.Read` | Inspect Inbox rules, categories or automatic replies | `MailboxSettings.Read` |
 | `MailboxSettings.ReadWrite` | Manage rules, categories or automatic replies | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
-| `Calendars.ReadBasic` | Masked free/busy and work schedule lookups | `Calendars.ReadBasic` |
+| `Calendars.ReadBasic` | Masked personal and family free/busy | `Calendars.ReadBasic` |
 | `Calendars.Read` | Read calendars/events | `Calendars.Read` |
 | `Calendars.ReadWrite` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
@@ -417,7 +417,7 @@ variables, defaults and examples.
 
 ## Tools
 
-The [tool reference](docs/TOOLS.md) lists all 71 tools and their requirements.
+The [tool reference](docs/TOOLS.md) lists all 70 tools and their requirements.
 [Optional tools](docs/TOOLS.md#optional-mail-contacts-and-to-do-tools) add
 contact and phone lookup, conversations, dated follow-ups and reply checks,
 linked tasks, checklists and reviewed draft editing and submission.

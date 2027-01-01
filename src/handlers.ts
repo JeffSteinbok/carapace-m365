@@ -17,7 +17,6 @@ import {
   graphId,
   graphError,
   isM365FeatureEnabled,
-  isWorkTenant,
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
 import { DEFAULT_DIRECT_TOKEN_STATE_PATH, DirectTokenStateStore } from "./direct-token-state.js";
@@ -184,13 +183,11 @@ function getTokenManager(config: OutlookCalendarConfig): GraphTokenManager {
 export async function getGraphAccessToken(
   config: OutlookCalendarConfig,
   scopes: readonly string[],
-  workOnly = false,
 ): Promise<string> {
   if (getDisallowedGraphScopes(scopes, config.features).length) {
     throw new Error("Requested access is disabled for this Microsoft 365 account");
   }
   if (!config.tokenBrokerUrl) {
-    if (workOnly && !isWorkTenant(config.tenant)) throw new Error("A work tenant is required");
     checkMicrosoftApp(config.tenant, config.clientId);
     if (config.tenant.toLowerCase() !== "consumers" && resolve(config.directTokenStatePath) === DEFAULT_DIRECT_TOKEN_STATE_PATH) {
       throw new Error("Set a separate directTokenStatePath for this Microsoft tenant");
@@ -198,13 +195,7 @@ export async function getGraphAccessToken(
   }
   const configError = getAuthConfigError(config);
   if (configError) throw new Error(configError);
-  const manager = getTokenManager(config);
-  if (!workOnly || !config.tokenBrokerUrl) return manager.getAccessToken(scopes);
-  const token = await manager.getToken(scopes);
-  if (!token.workTenant) {
-    throw new Error("The broker did not confirm a work tenant. Check the selected account and broker version.");
-  }
-  return token.accessToken;
+  return getTokenManager(config).getAccessToken(scopes);
 }
 
 export function invalidateGraphToken(token: string): void {

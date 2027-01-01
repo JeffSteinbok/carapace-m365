@@ -10,7 +10,7 @@ import previous from "./fixtures/registry-1.7.json";
 function registered(features?: string[], optionalTools: string[] = []) {
   const names: string[] = [];
   createEntry().register({
-    pluginConfig: features ? { features, optionalTools, accountType: "work", tenant: "organizations" } : {},
+    pluginConfig: features ? { features, optionalTools } : {},
     registerTool(_tool, opts) { names.push(opts!.name!); },
   });
   return names.sort();
@@ -20,7 +20,6 @@ const optional = [
   "m365_calendars_cancel",
   "m365_calendars_edit",
   "m365_calendars_free_busy",
-  "m365_calendars_get_schedule",
   "m365_calendars_instances",
   "m365_calendars_rsvp",
   "m365_contacts_lookup_phone",

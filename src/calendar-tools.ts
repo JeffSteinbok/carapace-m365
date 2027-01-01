@@ -3,7 +3,7 @@ import { Value } from "@sinclair/typebox/value";
 import { graphId } from "@carapace/m365-graph-auth";
 import { calendarEventPath, GRAPH_BASE } from "./graph-url.js";
 import {
-  graphGet, graphPatch, graphPost, httpRequest, readCollection, scopedCalendarPath,
+  graphGet, graphPatch, httpRequest, readCollection, scopedCalendarPath,
   shareableSensitivity, type OutlookCalendarConfig,
 } from "./handlers.js";
 import { id, optionalTool, text } from "./optional-tool.js";
@@ -71,38 +71,6 @@ const freeBusy = optionalTool("m365_calendars_free_busy", "Read masked Pacific a
     }
     return { ...params, busy: merged(busy), truncated: false };
   }, { calendar: "read" });
-
-const email = Type.String({ pattern: "^[^\\s@,;<>]+@[^\\s@,;<>]+$", maxLength: 320 });
-const slotMs = 30 * 60_000;
-const utcTime = (ms: number) => ({ dateTime: new Date(ms).toISOString().slice(0, 19), timeZone: "UTC" });
-
-const schedule = optionalTool("m365_calendars_get_schedule", "Check work availability",
-  "Work only. Check 1–20 addresses for up to 31 inclusive Pacific days. Unknown schedules must not be treated as free.",
-  ["Calendars.ReadBasic"], Type.Object({ ...range, schedules: Type.Array(email, { minItems: 1, maxItems: 20 }) }),
-  async (params, token) => {
-    const { start, end } = windowFor(params);
-    const schedules = params.schedules.map(address => address.toLowerCase());
-    if (new Set(schedules).size !== schedules.length) throw new Error("Duplicate schedule address");
-    const result = await graphPost(await token(), "/me/calendar/getSchedule", {
-      schedules, startTime: utcTime(start), endTime: utcTime(end), availabilityViewInterval: 30,
-    }) as Record<string, unknown>;
-    const rows = result.value;
-    if (!Array.isArray(rows) || result["@odata.nextLink"] !== undefined) throw new Error("Incomplete work schedules");
-    // Never pass Graph scheduleItems, error strings, names or working hours through.
-    return { after: params.after, before: params.before, schedules: schedules.map(address => {
-      const matches = rows.filter(row => typeof row?.scheduleId === "string" && row.scheduleId.toLowerCase() === address);
-      const slots = matches[0]?.availabilityView;
-      if (matches.length !== 1 || matches[0].error || typeof slots !== "string" ||
-          slots.length !== (end - start) / slotMs || /[^0123]/.test(slots)) {
-        return { address, status: "unknown" };
-      }
-      const busy: Interval[] = [];
-      for (let i = 0; i < slots.length; i++) {
-        if (slots[i] !== "0") busy.push({ start: start + i * slotMs, end: start + (i + 1) * slotMs });
-      }
-      return { address, status: "known", busy: merged(busy) };
-    }) };
-  }, { calendar: "read", workOnly: true });
 
 const eventType = Type.Union([
   Type.Literal("singleInstance"), Type.Literal("seriesMaster"), Type.Literal("occurrence"), Type.Literal("exception"),
@@ -236,4 +204,4 @@ const rsvp = optionalTool("m365_calendars_rsvp", "Respond to a meeting",
     return { ...result, send_response: params.send_response };
   }, { calendar: "write" });
 
-export const calendarTools = [freeBusy, schedule, instances, edit, cancel, rsvp];
+export const calendarTools = [freeBusy, instances, edit, cancel, rsvp];

@@ -32,7 +32,6 @@ import {
   validateBrokerUrl,
   M365_FEATURES,
   isM365FeatureEnabled,
-  isWorkTenant,
   parseM365Features,
   type M365Feature,
 } from "@carapace/m365-graph-auth";
@@ -155,14 +154,10 @@ const accountAlias = Type.String({
   description: "Opt in to showing this public account label and the required feature in tools and results.",
 });
 const optionalTools = [...mailAndTaskTools, ...draftTools, ...calendarTools, ...mailboxTools];
-const workOnly = new Set<string>(optionalTools.filter(t => t.policy.workOnly).map(t => t.name));
 const optionalFeatures = Object.fromEntries(optionalTools.map(t => [t.name, t.scopes])) as
   Record<typeof optionalTools[number]["name"], readonly M365Feature[]>;
 const optionalNames = Object.keys(optionalFeatures);
 const accountOptions = {
-  accountType: Type.Optional(Type.Union([Type.Literal("personal"), Type.Literal("work")], {
-    description: "Work-only tools require an explicit work profile and an organizational tenant.",
-  })),
   maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
   optionalTools: Type.Optional(Type.Array(Type.String({ enum: optionalNames }), {
     uniqueItems: true,
@@ -1030,7 +1025,7 @@ const createBaseEntry = definePlugin({
       name, label, description, parameters,
       async execute(params, config, ctx) {
         if (policy.calendar) {
-          const target = "calendar" in params ? params.calendar : "personal";
+          const target = "calendar" in params ? params.calendar : undefined;
           if (target !== "personal" && target !== "family") throw new Error("Invalid calendar selection");
           const denied = calendarDenied(config.access, target, policy.calendar, ctx);
           if (denied) return denied;
@@ -1155,8 +1150,6 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
 type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
 
 type RoutingConfig = {
-  accountType?: string;
-  tenant?: string;
   optionalTools?: string[] | string;
   accounts?: Record<string, MappedAccount>;
   defaultAgents?: string[];
@@ -1221,12 +1214,6 @@ function accountAccess(config: RoutingConfig) {
   const names = typeof configured === "string" ? configured.split(",").map(value => value.trim()) : configured;
   const enabled = Array.isArray(names) && names.every(value => optionalNames.includes(value)) ? names : [];
   return (name: string) => {
-    if (workOnly.has(name)) {
-      if (config.accountType !== "work") return;
-      const broker = brokerSettings(config).tokenBrokerUrl;
-      const tenant = config.tenant?.trim();
-      if (tenant ? !isWorkTenant(tenant) : !broker && !isWorkTenant(env("M365_TENANT"))) return;
-    }
     const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
     if (!required) return;
     if (typeof required === "string") return isM365FeatureEnabled(features, required) ? required : undefined;

@@ -4,9 +4,9 @@
 
 - 2027-01-01 (Pacific) — Require an exact CLI command before authorization.
   Add separate opt-ins for contact phones, read-only follow-up reply checks,
-  masked Pacific availability, work schedules, recurring event exceptions,
+  masked Pacific availability, recurring event exceptions,
   targeted edits, cancellation, RSVP, categories and scheduled automatic
-  replies. Work schedules require a confirmed organizational tenant.
+  replies.
 
 - 2027-01-01 (Pacific) — Add per-account opt-ins for Outlook contacts,
   conversations across folders, dated follow-ups, mail-linked To Do tasks,

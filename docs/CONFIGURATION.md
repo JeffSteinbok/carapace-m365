@@ -3,7 +3,6 @@
 | Plugin field | Environment | Purpose |
 |---|---|---|
 | `accountAlias` | `M365_ACCOUNT_ALIAS` | Optional public account label for tools and results |
-| `accountType` | `M365_ACCOUNT_TYPE` (CLI) | `personal` or `work`. Only explicit work profiles qualify for [work availability](#work-availability) |
 | `clientId` | `M365_CLIENT_ID` | Azure application/client ID |
 | `clientSecret` | `M365_CLIENT_SECRET` | Optional confidential-client secret |
 | `refreshToken` | `M365_REFRESH_TOKEN` | Direct-mode refresh token |
@@ -49,31 +48,9 @@ For [calendar](TOOLS.md#optional-calendar-tools) and
 the individual names you need. Keep existing features when extending an
 account. New permissions need matching delegated consent, login and broker
 configuration. `Calendars.ReadBasic` is independent of calendar reads and
-writes. A profile with just this feature can use the masked tools without
+writes. A profile with just this feature can use masked free/busy without
 exposing the full event tools. Mailbox settings permissions also cover Inbox
 rules. Review agent assignments and rule policy before enabling them.
-
-### Work availability
-
-To look up other addresses, use a separate work profile, for example this
-fragment on the intended account.
-
-```json
-{
-  "accountType": "work",
-  "features": ["Calendars.ReadBasic"],
-  "optionalTools": ["m365_calendars_free_busy", "m365_calendars_get_schedule"]
-}
-```
-
-Use your own app with `organizations`, a work tenant ID or its verified
-domain. Tenant policy may require administrator consent. Direct login needs
-its own token state file. For broker accounts configure the tenant on the
-[broker app](../services/m365-webhook/README.md#account-apps). The broker must
-confirm an organizational tenant on the token response. Personal accounts,
-mixed `common` tenants and older brokers cannot query other addresses. Never
-infer account type from an alias. Leave `accountType` unset to disable work
-lookups. A mapped account inherits neither this value nor tool opt-ins.
 
 ## Mail signatures
 
@@ -343,7 +320,6 @@ How each tool is checked:
 |---|---|
 | `m365_calendars_fetch` | read on `calendar`. With `all` (the default), only readable calendars are returned, and `omitted_calendars` lists the rest. It errors only when none are readable |
 | `m365_calendars_free_busy`, `m365_calendars_instances` | read on the selected calendar |
-| `m365_calendars_get_schedule` | read on `personal` and a confirmed work profile |
 | `m365_calendars_edit`, `m365_calendars_cancel`, `m365_calendars_rsvp` | write on the selected calendar, verified against the event parent. Cancellation also requires `allowCalendarDeletion` |
 | `m365_calendars_query_events` | read on `calendar` (`personal` when omitted), in every mode: date range, text, `uid`. An explicit `calendar` now scopes `uid` and text queries to that calendar |
 | `m365_calendars_create_event` | write on `calendar` (default `personal`) |

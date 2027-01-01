@@ -71,13 +71,7 @@ request `Mail.Read` and `Tasks.ReadWrite` together. Draft submission requests
 broker account. Protect its secret since a bearer can request allowed scopes
 directly, outside plugin tool and confirmation checks.
 
-Add `Calendars.ReadBasic` separately for free/busy. Work schedule queries
-also require the [work profile](../../docs/CONFIGURATION.md#work-availability).
-The broker includes `work_tenant: true` in token responses only for a route
-configured with an organizational authority. This flag comes from the
-selected account's tenant configuration. Requests still contain only
-`scopes`. A personal, mixed or older broker cannot enable work schedules.
-Use the rebuilt broker, original account credentials and matching tenant.
+Add `Calendars.ReadBasic` separately for personal and family free/busy.
 Category and automatic reply operations use the existing mailbox settings
 permissions and independent plugin opt-ins.
 

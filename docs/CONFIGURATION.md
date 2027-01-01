@@ -2,6 +2,7 @@
 
 | Plugin field | Environment | Purpose |
 |---|---|---|
+| `accountAlias` | `M365_ACCOUNT_ALIAS` | Optional public account label for tools and results |
 | `clientId` | `M365_CLIENT_ID` | Azure application/client ID |
 | `clientSecret` | `M365_CLIENT_SECRET` | Optional confidential-client secret |
 | `refreshToken` | `M365_REFRESH_TOKEN` | Direct-mode refresh token |
@@ -47,6 +48,28 @@ for example `export M365_MAIL_SIGNATURE='{"text":"Sam Lee"}'`. See
 [per-message controls](TOOLS.md#mail-signatures) to override or skip it.
 No additional Graph permissions are required.
 
+## Account routing
+
+With no mappings the plugin uses the default account. Once `accounts` or
+`defaultAgents` is set, the host agent must belong to exactly one account.
+Use `defaultAgents` for the default account and `accounts.<id>.agents` for
+each additional broker account. Give each mapping its own `features`,
+`tokenBrokerUrl` and `tokenBrokerSecret`. Duplicate routes or secrets
+disable the affected mappings. See [broker setup](../README.md#multiple-broker-accounts).
+Mapped accounts may also set `oneDriveDeniedPaths` individually.
+
+Set `accountAlias` on an account to display its label and the tool's required
+feature, for example `"account": {"alias":"Office","access":"Mail.Read"}`.
+Use a non-sensitive label of 1–32 ASCII letters, digits, underscores or
+hyphens beginning with a letter. Leave it unset to omit these diagnostics.
+The label never selects an account. A displayed feature describes the local
+tool requirement. Consent, approvals, sender checks and file policies still apply.
+
+Direct login with the bundled client supports `consumers` only. Other tenants
+require a custom registration and a dedicated `directTokenStatePath`.
+Keep work and personal configuration, refresh tokens and state files separate.
+For a shared broker, configure [account apps](../services/m365-webhook/README.md#account-apps).
+
 ## Calendar deletion and attachment storage
 
 OpenClaw requests capability consent at install. Microsoft Graph delegated
@@ -65,9 +88,9 @@ control which account operations are available.
   links. Use a distinct directory for each account. On Unix, set mode `0700`
   to keep attachment names and contents private. The tool saves new files only and reports existing
   names it skipped. Omit `output_dir` or pass that same configured directory.
-  The tool checks the first page of metadata (up to 1 MiB) and downloads
+  The tool checks up to 50 pages of metadata (1 MiB each, 1,000 entries total) and downloads
   matching files up to 25 MiB each, 50 MiB total and 20 files per call.
-  Check `warnings` for skipped sizes, limits and additional pages.
+  Check `truncated` and `warnings` for skipped sizes or limits.
 
 Set these options on the plugin config for the default account or in the
 corresponding `accounts.<account-id>` entry for a mapped account.
@@ -267,8 +290,6 @@ How each tool is checked:
 | `m365_calendars_create_meeting` | write on `personal` |
 | `m365_calendars_update_event`, `m365_calendars_delete_event` | Deletion and cancellation additionally require the safeguards above. The event's calendar is looked up first (`GET /me/events/{id}/calendar`), then write is required on it. Events on any other calendar are checked as `other:<name>` and are denied unless granted. The lookup only runs when `access.calendars` is set |
 
-A denial is returned as a tool error, for example
-`Access denied: agent "family" / sender +14255550100 may not read calendar "personal"`.
-It carries no event data and is logged once through the plugin logger. The
-standalone CLI reads config from the environment, so it never has an `access`
-block and is not restricted.
+Denials omit the sender, agent and unrelated calendar names. The standalone
+CLI uses one environment-configured account without a host identity. It
+cannot select a mapped agent or supply trusted sender information.

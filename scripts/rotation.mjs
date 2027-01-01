@@ -1,3 +1,4 @@
+import { hasGraphGrants } from "../packages/m365-graph-auth/src/feature-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync,
@@ -158,8 +159,7 @@ export function prepareRotation(envFiles, stateFile, mailbox) {
     const token = tokens.refresh_token;
     requireValid(typeof token === "string" && /^[\w.~+/=!$*-]+$/.test(token)
       && token !== old && token !== state.refreshToken && tokens.access_token);
-    const granted = tokens.scope.toLowerCase().split(/\s+/);
-    requireValid(scopes.every(scope => granted.includes(scope.toLowerCase())));
+    requireValid(hasGraphGrants(tokens.scope, scopes));
     const claims = JSON.parse(Buffer.from(tokens.id_token.split(".")[1], "base64url").toString());
     const identity = claims.preferred_username || claims.email;
     requireValid(!identity || identity.toLowerCase() === expected);

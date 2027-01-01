@@ -2,6 +2,7 @@ import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GraphTokenManager, PERSONAL_CLIENT_ID, type HttpRequest } from "@carapace/m365-graph-auth";
 import { loadRuntimeConfig, loadServiceConfig } from "../src/config.js";
 
 let scratch: string;
@@ -51,6 +52,38 @@ describe("multi-account service config", () => {
     expect(() => load(undefined, { ...fixtureAccount("second"), features: ["onedrive-read"] })).toThrow(/Unknown/);
     vi.stubEnv("M365_FEATURES", "mail-write");
     expect(() => load()).toThrow(/Unknown/);
+  });
+
+  it("isolates personal and work app credentials and refresh destinations", async () => {
+    vi.stubEnv("M365_CLIENT_ID", "");
+    vi.stubEnv("M365_CLIENT_SECRET", "never-inherit");
+    vi.stubEnv("WORK_APP_SECRET", "work-app-secret");
+    const personal = { ...fixtureAccount("first"), app: { clientId: PERSONAL_CLIENT_ID, tenant: "consumers" } };
+    const work = { ...fixtureAccount("second"), app: {
+      clientId: "work-client", tenant: "organizations", clientSecretEnv: "WORK_APP_SECRET",
+    } };
+    const profiles = load(personal, work);
+    const request = vi.fn<HttpRequest>().mockResolvedValue({
+      status: 200, headers: {}, body: Buffer.from(JSON.stringify({ access_token: "mock", scope: "Mail.Read" })),
+    });
+    for (const profile of profiles) {
+      await new GraphTokenManager({
+        clientId: profile.clientId, tenant: profile.tenant, clientSecret: profile.clientSecret,
+        refreshToken: "mock-" + profile.accountId, request,
+      }).getAccessToken(["Mail.Read"]);
+    }
+    const [first, second] = request.mock.calls.map(([call]) => ({
+      url: call.url, form: Object.fromEntries(new URLSearchParams(String(call.body))),
+    }));
+    expect(first.url).toContain("/consumers/");
+    expect(first.form).toMatchObject({ client_id: PERSONAL_CLIENT_ID, refresh_token: "mock-first" });
+    expect(first.form).not.toHaveProperty("client_secret");
+    expect(second.url).toContain("/organizations/");
+    expect(second.form).toMatchObject({ client_id: "work-client", client_secret: "work-app-secret", refresh_token: "mock-second" });
+    const invalid = { ...work, app: { ...work.app, clientId: PERSONAL_CLIENT_ID } };
+    expect(() => load(personal, invalid)).toThrow(/own Microsoft app/);
+    vi.stubEnv("WORK_APP_SECRET", "");
+    expect(() => load(personal, work)).toThrow(/client secret/);
   });
 
   it("inherits the existing cache only for the legacy token account", () => {

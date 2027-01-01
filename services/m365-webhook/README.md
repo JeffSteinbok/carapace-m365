@@ -109,6 +109,30 @@ forwarder's own leading headers count; copies written by the sender further down
 are ignored. Without a matching forwarder, Exchange's verdict is used. Changes
 are picked up on config reload.
 
+## Account apps
+
+With [multiple accounts](../../README.md#multiple-broker-accounts), each
+entry in the `M365_ACCOUNTS_PATH` file can include an `app` object. For a
+work account with a public client, add this field to the account entry.
+
+```json
+{
+  "app": { "tenant": "organizations", "clientId": "YOUR_WORK_APP_ID" }
+}
+```
+
+Use the same tenant and client ID as login. Set `tenant` to `consumers` for
+the bundled personal app. For a confidential client, add
+`"clientSecretEnv": "WORK_APP_SECRET"` inside `app` and provide that variable
+to the service. Both `tenant` and `clientId` are required in an explicit app.
+Omitting `clientSecretEnv` selects a public client even when the global
+environment contains a secret. Without `app`, existing entries keep using
+the service-wide client and tenant settings.
+
+Keep a separate `statePath`, broker secret, notification client state and
+feature list per account. Seed each account's own private state from its
+sign-in. Multi-account mode never uses the global refresh token.
+
 ## Token endpoint
 
 The plugin calls:
@@ -121,14 +145,20 @@ Content-Type: application/json
 {"scopes":["Mail.Read"]}
 ```
 
-Successful responses contain an access token and expiry. The endpoint accepts
+Successful responses contain an access token, expiry and requested `scope`
+names. Supply only `scopes` in the body. The authenticated route determines
+the account. Query parameters and additional fields are refused. The endpoint accepts
 only authenticated requests and delegated scope-name syntax, then checks every
 scope case-insensitively against its own `M365_FEATURES` allowlist. Disallowed
 or unknown scopes return JSON HTTP 403 without contacting Microsoft. Loopback
 HTTP is the default; use HTTPS for any non-loopback broker URL.
 
-All refreshes are serialized across scope sets. If Microsoft returns a rotated
-`refresh_token`, it is written atomically before it is used for later refreshes.
+All refreshes are serialized across scope sets. The broker checks reported
+grants before saving a rotated `refresh_token` atomically. A rejected grant,
+including a partial scope grant, returns HTTP 403 with `grant_denied`. Both
+broker and client discard the cached token for that scope set. Check delegated
+consent and sign in again if needed. A transient outage can still use an
+unexpired token, but cannot restore one discarded after a denial.
 
 This is one of three enforcement layers: plugin feature configuration controls
 tool registration, this service independently controls broker scopes, and

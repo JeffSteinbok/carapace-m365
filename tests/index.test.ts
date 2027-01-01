@@ -380,7 +380,7 @@ describe("m365_mail_search", () => {
     expect(options.get("$top")).toBe("3");
     expect(options.has("$orderby")).toBe(false);
     expect(options.has("$filter")).toBe(false);
-    expect(result).toEqual({ messages: [], count: 0 });
+    expect(result).toEqual({ messages: [], count: 0, truncated: false });
   });
 
   it.each([
@@ -690,13 +690,14 @@ describe("m365_mail_send", () => {
 // ---------------------------------------------------------------------------
 
 describe("account mail signatures", () => {
-  const message = { to: "reader@example.invalid", subject: "Test", body: "Hi", message_id: "original" };
+  const message = { to: "reader@example.invalid", subject: "Test", body: "Hi" };
+  const reply = { body: "Hi", message_id: "original" };
   const mapped = (agent: string) => ({
     agents: [agent], tokenBrokerUrl: "https://" + agent + ".example.test/token", tokenBrokerSecret: agent + "-secret",
     features: ["Mail.ReadWrite"],
   });
 
-  it("uses only the assigned account's signature and ignores tool-supplied paths and configuration", async () => {
+  it("uses only the assigned account's signature and rejects tool-supplied paths and configuration", async () => {
     const { api } = await loadPlugin({
       defaultAgents: ["owner"], mailSignature: { text: "Owner" },
       accounts: { work: { ...mapped("work"), mailSignature: { text: "Work" } }, other: mapped("other") },
@@ -706,17 +707,17 @@ describe("account mail signatures", () => {
     expect(tool.parameters.properties).not.toHaveProperty("signature_file");
     for (const [agentId, expected] of [["owner", "Hi\n\nOwner"], ["work", "Hi\n\nWork"], ["other", "Hi"]]) {
       const host = { agentId, workspaceDir: scratch };
-      const data = resultText(await tool(host).execute("id", {
+      expect(resultText(await tool(host).execute("id", {
         body: "Hi", signature_file: "/tmp/ignored", mailSignature: { text: "Injected" },
-      }));
+      })).error).toContain("Unsupported");
+      const data = resultText(await tool(host).execute("id", { body: "Hi" }));
       expect(data.ok).toBe(true);
       expect(JSON.parse(spy.mock.results.at(-1)!.value.write.mock.calls[0][0]).body)
         .toEqual({ contentType: "Text", content: expected });
     }
     expect(spy.mock.calls.filter(([url]) => String(url).includes("graph.microsoft.com")).map(([url]) => String(url)))
       .toEqual(Array(3).fill("https://graph.microsoft.com/v1.0/me/messages"));
-    expect(resultText(await api.tools.m365_mail_send({ agentId: "work", workspaceDir: scratch })
-      .execute("id", message)).error).toContain("unavailable");
+    expect(api.tools.m365_mail_send({ agentId: "work", workspaceDir: scratch })).toBeNull();
     expect(spy).toHaveBeenCalledTimes(6);
   });
 
@@ -726,7 +727,7 @@ describe("account mail signatures", () => {
       const { api } = await loadPlugin({ mailSignature: { file: resolve(scratch, "sensitive-path") } });
       const tool = api.tools["m365_mail_" + operation];
       expect(tool.parameters.properties.omit_signature).toMatchObject({ type: "boolean" });
-      const result = resultText(await tool.execute("id", message));
+      const result = resultText(await tool.execute("id", operation.includes("reply") ? reply : message));
       expect(result.error).toContain("mail signature");
       expect(result.error).not.toContain("sensitive-path");
       expect(spy).not.toHaveBeenCalled();
@@ -754,7 +755,7 @@ describe("account mail signatures", () => {
       [{ text: "Sam" }, { signature: { file: "/private/file" } }],
     ] as const) {
       const { api } = await loadPlugin({ mailSignature });
-      const data = resultText(await api.tools.m365_mail_reply.execute("id", { ...message, ...options }));
+      const data = resultText(await api.tools.m365_mail_reply.execute("id", { ...reply, ...options }));
       expect(data.error).toMatch(/signature/i);
       expect(data.error).not.toContain("/private/file");
     }
@@ -789,7 +790,7 @@ describe("account mail signatures", () => {
       for (const reply_all of [false, true]) {
         const name = reply_all ? "Alex" : "Sam";
         writeFileSync(file, "<div>" + name + "<br />Sales &amp; Service</div>", { mode: 0o600 });
-        expect(resultText(await api.tools.m365_mail_reply.execute("id", { ...message, reply_all })).ok).toBe(true);
+        expect(resultText(await api.tools.m365_mail_reply.execute("id", { ...reply, reply_all })).ok).toBe(true);
         expect(String(spy.mock.calls.at(-1)![0])).toBe("https://graph.microsoft.com/v1.0/me/messages/original/" +
           (reply_all ? "replyAll" : "reply"));
         expect(JSON.parse(spy.mock.results.at(-1)!.value.write.mock.calls[0][0]))
@@ -1334,7 +1335,7 @@ describe("m365_calendars_query_events", () => {
     expect(result.error).toContain(error);
   });
 
-  it("reports available calendars when the requested one is missing", async () => {
+  it("hides unrelated calendars when the requested one is missing", async () => {
     const unknownCals = JSON.stringify({ value: [{ name: "Work", id: "w-1" }] });
     mockHttpsSeq([TOKEN, 200], [unknownCals, 200]);
     const { api } = await loadPlugin();
@@ -1342,7 +1343,7 @@ describe("m365_calendars_query_events", () => {
       calendar: "family", after: "2027-09-01",
     })) as { error: string };
     expect(data.error).toContain("not found");
-    expect(data.error).toContain("work");
+    expect(data.error).not.toContain("work");
   });
 
   it("filters a date-range result by attendee", async () => {

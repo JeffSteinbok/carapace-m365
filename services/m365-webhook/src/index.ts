@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import {
   getDisallowedGraphScopes,
   isM365FeatureEnabled,
+  GrantError,
   GraphTokenManager,
   type AccessToken,
 } from "@carapace/m365-graph-auth";
@@ -97,7 +98,7 @@ async function handleTokenRequest(
 
   try {
     const body = JSON.parse(await readBody(req, 32_768)) as { scopes?: unknown };
-    if (!Array.isArray(body.scopes)
+    if (!body || Object.keys(body).some(key => key !== "scopes") || !Array.isArray(body.scopes)
       || body.scopes.length < 1
       || body.scopes.length > 32
       || body.scopes.some((scope) =>
@@ -112,8 +113,7 @@ async function handleTokenRequest(
     if (disallowedScopes.length) {
       json(res, 403, {
         error: "scope_not_allowed",
-        error_description:
-          `Requested Microsoft Graph scope(s) are not permitted by configured features: ${disallowedScopes.join(", ")}`,
+        error_description: "Check the account feature allowlist and requested scopes.",
       });
       return;
     }
@@ -121,9 +121,16 @@ async function handleTokenRequest(
     json(res, 200, {
       access_token: token.accessToken,
       token_type: "Bearer",
+      scope: scopes.join(" "),
       expires_in: Math.max(1, Math.floor((token.expiresAt - Date.now()) / 1000)),
     });
-  } catch {
+  } catch (error) {
+    // A 502 permits the caller to reuse an unexpired token during an outage.
+    // Pass grant denials through without forwarding OAuth response details.
+    if (error instanceof GrantError) {
+      json(res, 403, { error: "grant_denied" });
+      return;
+    }
     json(res, 502, {
       error: "token_request_failed",
       error_description: "Check broker credentials and account consent.",
@@ -170,6 +177,10 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
     }
     const broker = accounts ? routes.get(url.pathname) : url.pathname === options.config.tokenPath ? options : undefined;
     if (broker) {
+      if (req.url !== url.pathname) {
+        json(res, 400, { error: "Invalid token route" });
+        return;
+      }
       await handleTokenRequest(req, res, {
         tokenSource: broker.tokenSource,
         secret: broker.config.tokenBrokerSecret,

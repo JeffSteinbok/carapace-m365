@@ -8,43 +8,39 @@ export function calendarEventPath(eventId: string): string {
 }
 
 function graphContinuationUrl(next: string, errorMessage: string): URL {
+  if (typeof next !== "string" || next.length > 16384 ||
+      !/^https:\/\/graph\.microsoft\.com\/v1\.0\//i.test(next) || /[\s\\#\x00-\x1f]/.test(next) ||
+      /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(next.split("?")[0])) throw new Error(errorMessage);
   let url: URL;
   try {
     url = new URL(next);
   } catch {
     throw new Error(errorMessage);
   }
-  if (url.origin !== new URL(GRAPH_BASE).origin || url.username || url.password || url.hash || url.href.endsWith("#")) {
+  if (!url.search || url.origin !== new URL(GRAPH_BASE).origin || url.username || url.password || url.hash || url.href.endsWith("#")) {
     throw new Error(errorMessage);
   }
   return url;
 }
 
-export function continuationPath(next: string, initial: string, errorMessage: string): string {
-  const url = graphContinuationUrl(next, errorMessage);
-  if (url.pathname !== new URL(`${GRAPH_BASE}${initial}`).pathname) throw new Error(errorMessage);
-  return url.pathname.slice("/v1.0".length) + url.search;
-}
-
-function normalizeCalendarView(pathname: string): string[] {
-  // Decode individual segments so an escaped slash in a calendar ID remains
-  // part of that ID. Graph also represents the same ID as an OData string key.
+function resourceSegments(pathname: string): string[] {
+  // Decode each segment separately so an escaped slash stays inside the ID.
+  // Graph may emit /collection('id') instead of /collection/id.
   const segments = pathname.split("/").map(segment => decodeURIComponent(segment));
-  const key = /^calendars\('((?:[^']|'')+)'\)$/.exec(segments[3] ?? "");
-  if (segments.length === 5 && key) {
-    segments.splice(3, 1, "calendars", key[1].replace(/''/g, "'"));
-  }
+  const index = segments[3] === "todo" ? 4 : 3;
+  const key = /^(calendars|mailFolders|lists|messages)\('((?:[^']|'')+)'\)$/.exec(segments[index] ?? "");
+  if (key) segments.splice(index, 1, key[1], key[2].replace(/''/g, "'"));
   segments[1] = (segments[1] ?? "").toLowerCase();
   return segments;
 }
 
-export function calendarContinuationPath(next: string, initial: string, errorMessage: string): string {
+export function continuationPath(next: string, initial: string, errorMessage: string): string {
   const url = graphContinuationUrl(next, errorMessage);
   let actual: string[];
   let expected: string[];
   try {
-    actual = normalizeCalendarView(url.pathname);
-    expected = normalizeCalendarView(new URL(`${GRAPH_BASE}${initial}`).pathname);
+    actual = resourceSegments(url.pathname);
+    expected = resourceSegments(new URL(`${GRAPH_BASE}${initial}`).pathname);
   } catch {
     throw new Error(errorMessage);
   }
@@ -54,6 +50,8 @@ export function calendarContinuationPath(next: string, initial: string, errorMes
   const resourceStart = url.pathname.indexOf("/", 1);
   return url.pathname.slice(resourceStart) + url.search;
 }
+
+export const calendarContinuationPath = continuationPath;
 
 export const RULE_COLLECTION = "/me/mailFolders/inbox/messageRules";
 

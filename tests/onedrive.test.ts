@@ -153,7 +153,7 @@ describe("OneDrive tools", () => {
       item_id: ITEM.id, output_path: "saved.txt",
     })).error).toContain("disabled");
     expect(resultText(await tools.m365_files_upload(host).execute("id", {
-      local_path: join(host.workspaceDir, "source.txt"),
+      file_ref: "0".repeat(64),
     })).error).toContain("disabled");
     expect(spy).not.toHaveBeenCalled();
   });
@@ -204,7 +204,7 @@ describe("OneDrive tools", () => {
       const refused = resultText(await tools.m365_files_download(host).execute("id", {
         item_id: ITEM.id, output_path: "download.txt", overwrite,
       }));
-      expect(refused.error).toContain(overwrite ? "disabled" : "already exists");
+      expect(refused.error).toContain("Unsupported tool argument");
     }
     expect(readFileSync(output, "utf8")).toBe("existing");
     expect(spy).not.toHaveBeenCalled();
@@ -353,7 +353,7 @@ describe("OneDrive exclusion policy", () => {
   it.each(["m365_files_metadata", "m365_files_read", "m365_files_download", "m365_files_list"])("blocks denied descendants via IDs in %s", async name => {
     const { spy } = mockHttpsSeq([TOKEN, 200], ...hidden());
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools[name](host).execute("id", { item_id: "item-1", output_path: "secret.txt" }));
+    const result = resultText(await tools[name](host).execute("id", { item_id: "item-1", ...(name === "m365_files_download" && { output_path: "secret.txt" }) }));
     expect(result.error).toContain("denied");
     expect(spy.mock.calls.some(c => String(c[0]).endsWith("/content"))).toBe(false);
     expect(existsSync(join(roots.downloadRoot, "secret.txt"))).toBe(false);
@@ -405,7 +405,8 @@ describe("OneDrive exclusion policy", () => {
   it.each(["m365_files_upload", "m365_files_create_folder", "m365_files_move", "m365_files_delete"])("blocks alternate write route %s before access", async name => {
     const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
     const tools = await loadTools(["Secrets"]);
-    expect(resultText(await tools[name].execute("id", { item_id: ITEM.id, new_name: "public.txt", name: "x", local_path: "x" })).error).toContain("writes are disabled");
+    const args = name.endsWith("upload") ? { file_ref: "0".repeat(64) } : name.endsWith("create_folder") ? { name: "x" } : { item_id: ITEM.id };
+    expect(resultText(await tools[name].execute("id", args)).error).toContain("writes are disabled");
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -467,14 +468,15 @@ describe("OneDrive bounded reads and pagination", () => {
     const next = `https://graph.microsoft.com/v1.0${route}?$skiptoken=abc`;
     const { spy } = mockHttpsSeq([TOKEN, 200], json({ value: [], "@odata.nextLink": next }), json({ value: [ITEM] }));
     const tools = await loadTools();
-    const first = resultText(await tools[name].execute("id", { query: "Report" }));
+    const params = name === "m365_files_search" ? { query: "Report" } : {};
+    const first = resultText(await tools[name].execute("id", params));
     expect(first.count).toBe(0);
     expect(first.next_cursor).toBeTypeOf("string");
-    const second = resultText(await tools[name].execute("id", { query: "Report", cursor: first.next_cursor }));
+    const second = resultText(await tools[name].execute("id", { ...params, cursor: first.next_cursor }));
     expect(second).toMatchObject({ count: 1, next_cursor: null });
     expect(String(spy.mock.calls[2][0])).toBe(next);
     for (const args of [{ cursor: first.next_cursor + "x" }, { cursor: first.next_cursor, limit: 1 }]) {
-      expect(resultText(await tools[name].execute("id", { query: "Report", ...args })).error).toContain("cursor");
+      expect(resultText(await tools[name].execute("id", { ...params, ...args })).error).toContain("cursor");
     }
     expect(spy.mock.calls).toHaveLength(3);
   });
@@ -505,7 +507,7 @@ it("rechecks exclusions on subsequent search pages", async () => {
   const tools = await loadTools(["Secrets"]);
   const first = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
   const second = resultText(await tools.m365_files_search.execute("id", { query: "Report", cursor: first.next_cursor }));
-  expect(second).toEqual({ count: 0, items: [], next_cursor: null });
+  expect(second).toEqual({ count: 0, items: [], truncated: false, next_cursor: null });
 });
 
 it("rejects cursor reuse for a different query, tool or policy", async () => {

@@ -25,7 +25,10 @@ export function graphError(status: number, data: string | Buffer, operation = "M
   }
   const detail = typeof code === "string" && codes.has(code) ? " " + code : "";
   const help = status === 401 ? " Check authentication and sign in again if needed."
-    : status === 403 ? " Check the account, permissions and delegated consent." : "";
+    : status === 403 ? " Check the account, permissions and delegated consent."
+    : status === 404 ? " Check the item and selected account."
+    : status === 429 ? " Throttled. Wait before retrying."
+    : status >= 500 ? " Check the operation status before retrying." : "";
   return new Error(`${operation} failed (HTTP ${status})${detail}.${help}`);
 }
 

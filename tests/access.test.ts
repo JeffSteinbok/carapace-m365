@@ -118,7 +118,7 @@ describe("m365_calendars_fetch", () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "personal" }));
-    expect(data).toEqual({ error: 'Access denied: agent "family" (no sender) may not read calendar "personal"' });
+    expect(data).toEqual({ error: 'Access denied. Caller may not read calendar "personal".' });
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -135,8 +135,7 @@ describe("m365_calendars_fetch", () => {
   it("'all' errors only when nothing is readable", async () => {
     const { tools } = await loadPlugin({ access: { calendars: {} } });
     const data = text(await tools.m365_calendars_fetch(main).execute("id", {}));
-    expect(data.error).toContain('may not read calendar "personal"');
-    expect(data.error).toContain('may not read calendar "family"');
+    expect(data.error).toContain("No readable calendars");
   });
 
   it("allows by sender group", async () => {
@@ -149,7 +148,7 @@ describe("m365_calendars_fetch", () => {
   it("the standalone/static execute (no context) is treated as a senderless, agentless caller", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_fetch.execute("id", { calendar: "personal" }));
-    expect(data.error).toBe('Access denied: unknown agent (no sender) may not read calendar "personal"');
+    expect(data.error).toBe('Access denied. Caller may not read calendar "personal".');
   });
 });
 
@@ -175,7 +174,7 @@ describe("writes", () => {
   it("m365_calendars_create_event defaults to personal and requires write", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_create_event(familyTrusted).execute("id", { subject: "x", start: "2026-08-01T10:00" }));
-    expect(data.error).toBe('Access denied: agent "family" / sender +14255550100 may not write calendar "personal"');
+    expect(data.error).toBe('Access denied. Caller may not write calendar "personal".');
   });
 
   it("m365_calendars_create_event on family is allowed for anyone", async () => {
@@ -196,7 +195,7 @@ describe("writes", () => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1", name: "Calendar" }), 200], [CALENDARS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS, allowCalendarDeletion: true });
     const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
-    expect(data.error).toBe('Access denied: agent "family" (no sender) may not write calendar "personal"');
+    expect(data.error).toBe('Access denied. Caller may not write calendar "personal".');
     expect(String(spy.mock.calls[1][0])).toContain("/me/events/evt1/calendar?$select=id,name");
     // No DELETE was issued.
     expect(spy).toHaveBeenCalledTimes(3);
@@ -213,7 +212,7 @@ describe("writes", () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "bday-1", name: "Birthdays" }), 200], [CALENDARS, 200]);
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_update_event(main).execute("id", { event_id: "evt3", subject: "y" }));
-    expect(data.error).toBe('Access denied: agent "main" (no sender) may not write calendar "other:Birthdays"');
+    expect(data.error).toBe('Access denied. Caller may not write calendar "other".');
   });
 
   it("update/delete deny when the event cannot be resolved", async () => {
@@ -360,13 +359,13 @@ describe("mapped broker accounts", () => {
       },
     });
     expect(text(await tools.m365_mail_list_inbox!.execute("1", {})).error).toMatch(/authenticated agent/);
-    expect(text(await tools.m365_mail_send!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.m365_files_list!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.m365_mail_search_store!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.m365_calendars_create_meeting!({ agentId: "second" }).execute("1", {})).error).toMatch(/unavailable/);
-    expect(text(await tools.m365_mail_list_inbox!({ agentId: "invalid" }).execute("1", {})).error).toMatch(/shares default/);
-    expect(text(await tools.m365_mail_list_inbox!({ agentId: "unmapped" }).execute("1", {})).error).toMatch(/no Microsoft 365 account assignment/);
-    expect(text(await tools.m365_mail_search_store!({ agentId: "main" }).execute("1", {})).error).toMatch(/Mail store is not configured/);
+    for (const name of ["m365_mail_send", "m365_files_list", "m365_mail_search_store"]) {
+      expect(tools[name]({ agentId: "second" })).toBeNull();
+    }
+    expect(tools.m365_calendars_create_meeting).toBeUndefined();
+    for (const agentId of ["main", "invalid", "unmapped"]) {
+      expect(tools.m365_mail_list_inbox({ agentId })).toBeNull();
+    }
     expect(request).not.toHaveBeenCalled();
   });
 });
@@ -641,7 +640,9 @@ describe("opt-in mail report paths", () => {
       { messageChannel: "discord" }, { requesterSenderId: "other@example.invalid" }, { requesterSenderId: undefined },
       { config: {} }, { workspaceDir: undefined },
     ]) {
-      expect(text(await tools.m365_mail_send(host(changes)).execute("id", { ...params(costs), ...actor })).error).toBeTruthy();
+      const tool = tools.m365_mail_send(host(changes));
+      if (Object.hasOwn(changes, "agentId") && !changes.agentId) expect(tool).toBeNull();
+      else expect(text(await tool.execute("id", params(costs))).error).toBeTruthy();
     }
     for (const invalid of [
       { ...policy(), senderGroup: undefined }, { ...policy(), sessionKey: undefined },

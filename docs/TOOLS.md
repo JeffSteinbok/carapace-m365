@@ -3,6 +3,11 @@
 ## Outlook mail, calendar, and task tools
 
 The generated CLI uses these names with hyphens in place of underscores.
+Pass arrays as JSON, including a list of recipients for `--to`. Unknown and
+duplicate flags are rejected. The host supplies account and sender identity.
+The `from` argument of `m365_mail_search` only filters results.
+Enable [account diagnostics](CONFIGURATION.md#account-routing) with a public
+alias if you want each tool to show its account and required feature.
 
 - Mail: `m365_mail_list_inbox`, `m365_mail_search`, `m365_mail_read`,
   `m365_mail_save_attachments`, `m365_mail_send`, `m365_mail_reply`,
@@ -26,6 +31,22 @@ the calendar ID, are compared case-sensitively after URL decoding. Graph's
 OData string-key form and the corresponding slash-separated path are equivalent.
 `m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
+
+### List and search results
+
+Check `truncated` before treating results as complete. Mail and task searches
+apply their filters across pages before counting matches. Inbox and mail
+search default to 10 results, tasks to 20. Set `limit` from 1 to 1,000.
+Folder lists stop at 1,000. Local mail store searches default to 20 and
+return at most 50. For more matches increase the limit or narrow the query.
+
+Each Graph collection follows at most 50 pages. Changed resources, invalid
+links and cycles fail the request. Calendar queries, task-list lookups and
+Inbox rule lists fail if the complete result would exceed the page budget.
+Other bounded lists report `truncated: true` when results may remain.
+Graph GET requests can retry twice on HTTP 429, 500, 502, 503 or 504, with
+at most five seconds per wait. Writes and token requests are never replayed.
+Check the current state before retrying an interrupted write.
 
 ### Mail signatures
 
@@ -104,8 +125,10 @@ group are required. The special group `owner` checks the host's owner flag.
 The CLI and unattended sessions lack this context and are denied. Each mapped
 account using these tools needs its own broker endpoint, secret, feature list
 and rule access.
-Tool registration combines account features. Each call checks the selected
-account again before token lookup.
+Tool factories filter by the assigned account. Calls check access again
+before token lookup. Recognized rules include a `summary` of active
+conditions, exceptions and actions. Check the structured fields for exact
+values. Unsupported rules include a warning.
 
 | Tool | Input and effect |
 |---|---|
@@ -182,8 +205,8 @@ both forms reject ambiguous requests containing both.
 
 | Tool | Main parameters | Description |
 |---|---|---|
-| `m365_files_list` | `item_id` or `path`, `limit`, `cursor` | List root or folder children |
-| `m365_files_search` | `query`, `limit`, `cursor` | Search files and folders |
+| `m365_files_list` | `item_id` or `path`, `limit`, `cursor`, `pages` | List root or folder children |
+| `m365_files_search` | `query`, `limit`, `cursor`, `pages` | Search files and folders |
 | `m365_files_metadata` | `item_id` or `path` | Get item/root metadata |
 | `m365_files_read` | `item_id` or `path`, `offset`, `max_chars` | Read a bounded window of UTF-8 text (file limit 1 MiB) |
 | `m365_files_download` | `item_id` or `path`, `output_path` | Save a new file relative to the account’s private download directory |
@@ -256,19 +279,22 @@ Text output defaults to 16,000 UTF-16 code units, with `max_chars` from 1 to
 finished. Each call fetches the whole file (up to 1 MiB), so changing files are
 not snapshot-consistent and a window may split a surrogate pair.
 
-List/search return `{ count, items, next_cursor }`. Repeat the same arguments
-(including query, folder and limit) with `cursor: next_cursor` until it is `null`.
-`limit` is a Graph page size from 1 to 200 (default 50 for list, 25 for search).
-Filtering can yield an empty page with a non-null cursor: continue that cursor.
-List enumerates immediate children; call it on returned folders to recurse.
-Search uses Graph's indexed name/content matching, not a complete filesystem scan.
+List and search return `{ count, items, truncated, next_cursor }`. The
+`limit` sets the Graph page size from 1 to 200 (default 50 for list, 25 for
+search). Request 1–50 pages per call with `pages` (default 1). For example,
+`carapace-m365 m365-files-search --query Report --pages 3 --json` reads up to
+three pages in one CLI process.
 
-Cursors are authenticated, bound to the request and configuration, expire after
-one hour, and stop working after a plugin process restart or config change.
-Restart enumeration in that case. A cursor is not a raw URL; arbitrary Graph
-routes and cross-host continuations are rejected. Policy checks are repeated on
-every page, at the cost of extra Graph requests and possible throttling for large
-trees. Graph JSON responses are bounded to 4 MiB.
+In the plugin, repeat the query, folder and limit with `cursor: next_cursor`
+when a cursor is present, even after an empty filtered page. Cursors are
+opaque, bound to the account, policy and resource, and expire within one hour.
+Restart enumeration after a process restart, configuration change or cache
+eviction. Each CLI invocation starts a fresh process. At 50 pages a truncated
+enumeration ends without a cursor. Narrow the search or list a subfolder.
+
+List returns immediate children. Search uses the Graph index. Policy checks
+repeat on each page, which may require extra requests. Graph JSON responses
+are bounded to 4 MiB.
 
 Graph API references: [children and paging](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0),
 [search](https://learn.microsoft.com/en-us/graph/api/driveitem-search?view=graph-rest-1.0),

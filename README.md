@@ -401,6 +401,7 @@ Set the same `features` on the plugin and broker for each account. Choose
 |---|---|
 | `tokenBrokerUrl`, `tokenBrokerSecret` | Where the plugin requests access tokens and how it authenticates |
 | `accounts`, `defaultAgents` | Which agents can use each [broker account](#multiple-broker-accounts) |
+| `mailSignature` | [Default signature](docs/CONFIGURATION.md#mail-signatures) for new messages, replies and drafts on this account |
 | `access.calendars` | [Calendar read and write permissions](docs/CONFIGURATION.md#calendar-access-control) |
 | `allowCalendarDeletion`, `attachmentSaveDirectory` | [Event deletion and local attachment storage](docs/CONFIGURATION.md#calendar-deletion-and-attachment-storage) |
 | `localTransfers`, `mailAttachmentAccess` | [Local file transfers](docs/CONFIGURATION.md#local-file-transfers) and [approved report attachments](docs/CONFIGURATION.md#attaching-published-reports), both off by default |

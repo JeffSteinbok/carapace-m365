@@ -17,6 +17,7 @@ import {
   type ToolCallContext,
 } from "carapace-plugin-sdk";
 import { withCliParams } from "./cli.js";
+import { mailSignatureSchema, type MailSignature } from "./mail-signature.js";
 import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext, type TransferRoots } from "./local-file.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
@@ -119,6 +120,7 @@ function permittedReportDirectories(
 }
 
 const fileSourceConfig = {
+  mailSignature: Type.Optional(mailSignatureSchema),
   mailAttachmentAccess: Type.Optional(mailAttachmentAccess),
   localTransfers: Type.Optional(Type.Object({
     draftRoot: privateRoot("Private absolute directory enabling approved draft attachments."),
@@ -130,6 +132,10 @@ const fileSourceConfig = {
   localFileRoots: Type.Optional(Type.Array(Type.String(), {
     description: "Deprecated and ignored. Configure localTransfers separately for each account.",
   })),
+};
+const signatureOptions = {
+  signature: Type.Optional(Type.String({ description: "Override the account signature using the body format." })),
+  omit_signature: Type.Optional(Type.Boolean({ description: "Skip both the account signature and any override." })),
 };
 const fileReference = Type.String({ pattern: "^[a-f0-9]{64}$", description: "Single-use host-approved file reference for this account, action and destination." });
 const mailAttachments = Type.Optional(Type.Array(Type.Union([
@@ -299,7 +305,7 @@ const createBaseEntry = definePlugin({
         cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipient email address(es)." })),
         attachment: mailAttachments,
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (for threading)." })),
-        signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
+        ...signatureOptions,
       }),
       async execute(params, config) {
         try {
@@ -318,7 +324,7 @@ const createBaseEntry = definePlugin({
         message_id: Type.String({ description: "Microsoft Graph ID of the original message." }),
         body: Type.String({ description: "Reply text or HTML fragment, without the quoted conversation." }),
         content_type: Type.Optional(Type.Union([Type.Literal("text"), Type.Literal("html")], { description: "Reply and signature format (default: text)." })),
-        signature: Type.Optional(Type.String({ description: "Optional signature before the quoted conversation." })),
+        ...signatureOptions,
       }),
       async execute(params, config) {
         try {
@@ -341,7 +347,7 @@ const createBaseEntry = definePlugin({
         attachment: mailAttachments,
         in_reply_to: Type.Optional(Type.String({ description: "Message-ID of the email being replied to (enables threading). Include angle brackets, e.g. <abc@mail.example.com>." })),
         references: Type.Optional(Type.String({ description: "Space-separated list of Message-IDs for the full thread References header." })),
-        signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
+        ...signatureOptions,
       }),
       async execute(params, config) {
         try {
@@ -360,7 +366,7 @@ const createBaseEntry = definePlugin({
         message_id: Type.String({ description: "The Microsoft Graph message ID to reply to." }),
         body: Type.String({ description: "Reply body text." }),
         reply_all: Type.Optional(Type.Boolean({ description: "Reply to all recipients (default: false)." })),
-        signature: Type.Optional(Type.String({ description: "Signature block appended after body." })),
+        ...signatureOptions,
       }),
       async execute(params, config) {
         try {
@@ -1005,13 +1011,15 @@ const createBaseEntry = definePlugin({
             return { error: "Tool unavailable for this Microsoft 365 account" };
           }
         }
-        if (!["m365_mail_save_attachments", "m365_mail_save_draft", "m365_mail_send", "m365_files_upload", "m365_files_download"].includes(definition.name)) {
+        if (!["m365_mail_save_attachments", "m365_mail_save_draft", "m365_mail_send", "m365_mail_reply",
+          "m365_mail_save_reply_draft", "m365_mail_save_reply_all_draft", "m365_files_upload", "m365_files_download"].includes(definition.name)) {
           return await definition.execute(params, selected, ctx);
         }
         // Only pass file policies into the transfer layer, never sibling credentials.
         const accounts = [config, ...Object.values(config.accounts ?? {})].map(
-          ({ localTransfers, attachmentSaveDirectory, mailAttachmentAccess }) => ({
+          ({ localTransfers, attachmentSaveDirectory, mailAttachmentAccess, mailSignature }) => ({
             localTransfers, attachmentSaveDirectory, reportDirectories: mailAttachmentAccess?.directories,
+            signatureFile: typeof mailSignature === "object" && mailSignature && "file" in mailSignature ? mailSignature.file : undefined,
           }),
         );
         const scope: TransferContext = {
@@ -1098,6 +1106,7 @@ function selectAccount(
     defaultAgents?: string[];
     localTransfers?: TransferRoots;
     mailAttachmentAccess?: Static<typeof mailAttachmentAccess>;
+    mailSignature?: MailSignature;
     attachmentSaveDirectory?: string;
   },
   ctx: ToolCallContext | undefined,
@@ -1234,6 +1243,7 @@ export function resolveConfig(config: {
   tokenBrokerSecret?: string;
   features?: string[];
   oneDriveDeniedPaths?: string[];
+  mailSignature?: MailSignature;
   attachmentSaveDirectory?: string;
   [transferContext]?: TransferContext;
   personalCalendarNames?: string[];
@@ -1262,6 +1272,7 @@ export function resolveConfig(config: {
     tokenBrokerSecret: brokerSecret,
     features: configuredFeatures(config),
     oneDriveDeniedPaths: config.oneDriveDeniedPaths,
+    mailSignature: config.mailSignature,
     attachmentSaveDirectory: config.attachmentSaveDirectory,
     transferContext: config[transferContext],
     maskPrivateFamilyEvents: config.maskPrivateFamilyEvents,

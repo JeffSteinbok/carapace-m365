@@ -6,6 +6,7 @@
  */
 
 import { MAIL_COUNT_LIMIT, MAIL_REQUEST_LIMIT, readApprovedFiles, type TransferContext } from "./local-file.js";
+import { composeMailBody, textToHtml, type MailSignature, type SignatureOptions } from "./mail-signature.js";
 import { createHash } from "node:crypto";
 import {
   GraphTokenManager,
@@ -33,6 +34,7 @@ export interface OutlookCalendarConfig {
   features: string[];
   oneDriveDeniedPaths?: string[];
   attachmentSaveDirectory?: string;
+  mailSignature?: MailSignature;
   transferContext?: TransferContext;
   personalCalendarNames: string[];
   familyCalendarNames: string[];
@@ -1164,12 +1166,11 @@ const gateway = globalThis as typeof globalThis & { [attachmentSlots]?: Set<stri
 const activeAccounts = gateway[attachmentSlots] ??= new Set<string>();
 const GATEWAY_ATTACHMENT_LIMIT = 4;
 
-interface DraftParams {
+interface DraftParams extends SignatureOptions {
   to?: string | string[];
   cc?: string[];
   subject?: string;
   body?: string;
-  signature?: string;
   attachment?: string[];
   in_reply_to?: string;
 }
@@ -1197,7 +1198,8 @@ function withAttachmentLimits<T extends DraftParams>(
     // Bound raw fields before constructing recipient objects and serializing
     // the exact envelope. Empty addresses also cost JSON and object space.
     let bytes = 0;
-    for (const value of [params.subject, params.body, params.signature, params.in_reply_to, params.to, params.cc]) {
+    const signature = params.omit_signature === true ? undefined : params.signature;
+    for (const value of [params.subject, params.body, signature, params.in_reply_to, params.to, params.cc]) {
       for (const field of Array.isArray(value) ? value : [value ?? ""]) {
         bytes += Buffer.byteLength(field) + (Array.isArray(value) ? 32 : 0);
         if (bytes > MAIL_REQUEST_LIMIT) throw new Error("Encoded mail request size limit exceeded");
@@ -1233,11 +1235,9 @@ export const saveDraft = withAttachmentLimits<DraftParams>(async (config, params
   if (authError) return { error: authError };
 
   const toList = params.to ? (Array.isArray(params.to) ? params.to : [params.to]) : [];
-  const bodyText = params.signature ? `${params.body ?? ""}\n\n${params.signature}` : (params.body ?? "");
-
   const message: Record<string, unknown> = {
     subject: params.subject ?? "",
-    body: { contentType: "Text", content: bodyText },
+    body: await composeMailBody(config, params),
   };
   if (toList.length) {
     message.toRecipients = toList.map(e => ({ emailAddress: { address: e.trim() } }));
@@ -1266,10 +1266,9 @@ export const sendMessage = withAttachmentLimits<SendParams>(async (config, param
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
 
-  const bodyText = params.signature ? `${params.body}\n\n${params.signature}` : params.body;
   const message: Record<string, unknown> = {
     subject: params.subject,
-    body: { contentType: "Text", content: bodyText },
+    body: await composeMailBody(config, params),
     toRecipients: toList.map(e => ({ emailAddress: { address: e.trim() } })),
   };
   if (params.cc?.length) {
@@ -1301,10 +1300,6 @@ interface GraphReplyDraft {
   error?: unknown;
 }
 
-function textToHtml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>");
-}
-
 function prependReply(reply: string, html: boolean, quote: string, quoteHtml: boolean) {
   if (!html && !quoteHtml) return { contentType: "text", content: reply + "\n\n" + quote };
 
@@ -1320,7 +1315,7 @@ function prependReply(reply: string, html: boolean, quote: string, quoteHtml: bo
 
 export async function saveReplyDraft(
   config: OutlookMailConfig,
-  params: { message_id: string; body: string; content_type?: "text" | "html"; signature?: string },
+  params: SignatureOptions & { message_id: string; body: string; content_type?: "text" | "html" },
   replyAll: boolean,
 ): Promise<unknown> {
   const id = params.message_id?.trim();
@@ -1328,8 +1323,7 @@ export async function saveReplyDraft(
   if (!params.body?.trim()) return { error: "body is required" };
   const format = params.content_type ?? "text";
   if (format !== "text" && format !== "html") return { error: "content_type must be text or html" };
-  const html = format === "html";
-  const reply = params.signature ? params.body + (html ? "<br><br>" : "\n\n") + params.signature : params.body;
+  const reply = await composeMailBody(config, params, format);
 
   const token = await getGraphAccessToken(config, SCOPES.mailWrite);
   const action = replyAll ? "createReplyAll" : "createReply";
@@ -1343,7 +1337,7 @@ export async function saveReplyDraft(
   if (!quote?.trim() || (type !== "text" && type !== "html")) {
     return { ...ids, error: "Graph returned no usable quoted body. The reply draft was left unchanged." };
   }
-  const body = prependReply(reply, html, quote, type === "html");
+  const body = prependReply(reply.content, reply.contentType === "HTML", quote, type === "html");
   try {
     const updated = await graphPatch(token, `/me/messages/${graphId(draft.id)}`, { body }) as GraphReplyDraft;
     const conversationId = updated.conversationId ?? draft.conversationId;
@@ -1358,11 +1352,10 @@ export async function saveReplyDraft(
 
 export async function replyToMessage(
   config: OutlookMailConfig,
-  params: {
+  params: SignatureOptions & {
     message_id: string;
     body: string;
     reply_all?: boolean;
-    signature?: string;
   },
 ): Promise<unknown> {
   const msgId = params.message_id?.trim();
@@ -1371,13 +1364,13 @@ export async function replyToMessage(
 
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
+  const { content } = await composeMailBody(config, params, "comment");
   const token = await getGraphAccessToken(config, SCOPES.mailSend);
-  const bodyText = params.signature ? `${params.body}\n\n${params.signature}` : params.body;
   const endpoint = params.reply_all
     ? `/me/messages/${graphId(msgId)}/replyAll`
     : `/me/messages/${graphId(msgId)}/reply`;
 
-  await graphPost(token, endpoint, { comment: bodyText });
+  await graphPost(token, endpoint, { comment: content });
   return { ok: true, message: `✓ Reply sent${params.reply_all ? " (reply-all)" : ""}` };
 }
 

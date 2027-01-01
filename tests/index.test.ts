@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { issueReference } from "../src/local-file.js";
-import https from "node:https";
-import { EventEmitter } from "node:events";
+import { mockHttpsSeq, type MockResponse } from "./mock-https.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -13,32 +12,7 @@ afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-type MockResponse = [string | Buffer[], number, ((res: NodeJS.EventEmitter, req: NodeJS.EventEmitter) => void)?];
-function mockHttpsSeq(...responses: MockResponse[]) {
-  const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
-  for (const [body, status, finish] of responses) {
-    const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void };
-    res.statusCode = status;
-    res.resume = () => {};
-    const req = new EventEmitter() as NodeJS.EventEmitter & { destroy: () => void; end: () => void; write: () => void };
-    req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();
-    spy.mockImplementationOnce((_url, _opts, cb) => {
-      if (cb) cb(res as Parameters<typeof cb>[0]);
-      setTimeout(() => {
-        for (const chunk of typeof body === "string" ? [Buffer.from(body)] : body) {
-          res.emit("data", chunk);
-        }
-        if (finish) return finish(res, req);
-        res.emit("end");
-        res.emit("close");
-      }, 0);
-      return req as unknown as ReturnType<typeof https.request>;
-    });
-  }
-  return spy;
-}
-
-interface ToolDef { (ctx: { workspaceDir: string }): ToolDef; name: string; parameters: { properties: Record<string, unknown> }; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> }
+interface ToolDef { (ctx: { workspaceDir: string; agentId?: string }): ToolDef; name: string; parameters: { properties: Record<string, unknown> }; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> }
 function makeApi(pluginConfig: Record<string, unknown> = {}) {
   const tools: Record<string, ToolDef> = {};
   return { pluginConfig, registerTool(t: unknown) { tools[(t as ToolDef).name] = t as ToolDef; }, tools };
@@ -610,7 +584,10 @@ describe("m365_mail_send", () => {
       const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "draft-id" }), 200]);
       const disabled = (await loadPlugin({ localFileRoots: [root] })).api.tools[name];
       expect(resultText(await disabled(host).execute("id", params)).error).toContain("disabled");
-      const { api } = await loadPlugin({ localTransfers: { [action + "Root"]: root, approvalDirectory } });
+      const { api } = await loadPlugin({
+        localTransfers: { [action + "Root"]: root, approvalDirectory },
+        mailSignature: { html: "<b>Signer</b>" },
+      });
       const tool = api.tools[name];
       expect(tool.parameters.properties.attachment).toMatchObject({ maxItems: 10, uniqueItems: true });
       const excessive = Array.from({ length: 11 }, (_, i) => String(i).padStart(64, "0"));
@@ -624,8 +601,12 @@ describe("m365_mail_send", () => {
         expect(resultText(await tool(host).execute("id", { ...params, ...change })).error).toContain("reference");
       }
       expect(resultText(await tool(host).execute("id", { ...params, body: "é".repeat(2097152) })).error).toContain("Encoded");
+      // Fits as text, exceeds the envelope budget when escaped for the signature.
+      expect(resultText(await tool(host).execute("id", { ...params, body: "&".repeat(850000) })).error).toContain("Encoded");
       expect(spy).not.toHaveBeenCalled();
       expect(resultText(await tool(host).execute("id", params)).ok).toBe(true);
+      const sent = JSON.parse(spy.mock.results[1].value.write.mock.calls[0][0]);
+      expect((sent.message ?? sent).body).toEqual({ contentType: "HTML", content: "See attached.<br><br><b>Signer</b>" });
       expect(resultText(await tool(host).execute("id", params)).error).toContain("reference");
       expect(spy).toHaveBeenCalledTimes(2);
     } finally {
@@ -707,6 +688,143 @@ describe("m365_mail_send", () => {
 // ---------------------------------------------------------------------------
 // Mail: threaded replies
 // ---------------------------------------------------------------------------
+
+describe("account mail signatures", () => {
+  const message = { to: "reader@example.invalid", subject: "Test", body: "Hi", message_id: "original" };
+  const mapped = (agent: string) => ({
+    agents: [agent], tokenBrokerUrl: "https://" + agent + ".example.test/token", tokenBrokerSecret: agent + "-secret",
+    features: ["Mail.ReadWrite"],
+  });
+
+  it("uses only the assigned account's signature and ignores tool-supplied paths and configuration", async () => {
+    const { api } = await loadPlugin({
+      defaultAgents: ["owner"], mailSignature: { text: "Owner" },
+      accounts: { work: { ...mapped("work"), mailSignature: { text: "Work" } }, other: mapped("other") },
+    });
+    const spy = mockHttpsSeq([TOKEN, 200], ["{}", 201], [TOKEN, 200], ["{}", 201], [TOKEN, 200], ["{}", 201]);
+    const tool = api.tools.m365_mail_save_draft;
+    expect(tool.parameters.properties).not.toHaveProperty("signature_file");
+    for (const [agentId, expected] of [["owner", "Hi\n\nOwner"], ["work", "Hi\n\nWork"], ["other", "Hi"]]) {
+      const host = { agentId, workspaceDir: scratch };
+      const data = resultText(await tool(host).execute("id", {
+        body: "Hi", signature_file: "/tmp/ignored", mailSignature: { text: "Injected" },
+      }));
+      expect(data.ok).toBe(true);
+      expect(JSON.parse(spy.mock.results.at(-1)!.value.write.mock.calls[0][0]).body)
+        .toEqual({ contentType: "Text", content: expected });
+    }
+    expect(spy.mock.calls.filter(([url]) => String(url).includes("graph.microsoft.com")).map(([url]) => String(url)))
+      .toEqual(Array(3).fill("https://graph.microsoft.com/v1.0/me/messages"));
+    expect(resultText(await api.tools.m365_mail_send({ agentId: "work", workspaceDir: scratch })
+      .execute("id", message)).error).toContain("unavailable");
+    expect(spy).toHaveBeenCalledTimes(6);
+  });
+
+  it.each(["send", "save_draft", "reply", "save_reply_draft", "save_reply_all_draft"])(
+    "rejects unreadable files before authentication or Graph for %s", async operation => {
+      const spy = mockHttpsSeq();
+      const { api } = await loadPlugin({ mailSignature: { file: resolve(scratch, "sensitive-path") } });
+      const tool = api.tools["m365_mail_" + operation];
+      expect(tool.parameters.properties.omit_signature).toMatchObject({ type: "boolean" });
+      const result = resultText(await tool.execute("id", message));
+      expect(result.error).toContain("mail signature");
+      expect(result.error).not.toContain("sensitive-path");
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+  it("bypasses a broken file with an override or opt-out, including both together", async () => {
+    const { api } = await loadPlugin({ mailSignature: { file: "relative" } });
+    const spy = mockHttpsSeq([TOKEN, 200], ["", 202], ["", 202], ["", 202], ["", 202]);
+    for (const [options, expected] of [
+      [{ signature: "Personal" }, "Hi\n\nPersonal"],
+      [{ signature: "Personal", omit_signature: true }, "Hi"],
+      [{ omit_signature: true }, "Hi"],
+      [{ signature: "" }, "Hi"],
+    ] as const) {
+      expect(resultText(await api.tools.m365_mail_send.execute("id", { ...message, ...options })).ok).toBe(true);
+      expect(JSON.parse(spy.mock.results.at(-1)!.value.write.mock.calls[0][0]).message.body.content).toBe(expected);
+    }
+  });
+
+  it("rejects ambiguous defaults, file overrides and image-only comments before Graph", async () => {
+    const spy = mockHttpsSeq();
+    for (const [mailSignature, options] of [
+      [{ text: "Sam", file: "/private/file" }, {}],
+      [{ html: "<img src='cid:logo'>" }, {}],
+      [{ text: "Sam" }, { signature: { file: "/private/file" } }],
+    ] as const) {
+      const { api } = await loadPlugin({ mailSignature });
+      const data = resultText(await api.tools.m365_mail_reply.execute("id", { ...message, ...options }));
+      expect(data.error).toMatch(/signature/i);
+      expect(data.error).not.toContain("/private/file");
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("blocks another account's writable directory even when the caller has no transfer grants", async () => {
+    const dir = mkdtempSync(resolve("tests", "signatures-"));
+    try {
+      const file = resolve(dir, "private.txt");
+      writeFileSync(file, "Hidden", { mode: 0o600 });
+      const spy = mockHttpsSeq();
+      const { api } = await loadPlugin({
+        defaultAgents: ["owner"], attachmentSaveDirectory: dir,
+        accounts: { work: { ...mapped("work"), mailSignature: { file } } },
+      });
+      const result = resultText(await api.tools.m365_mail_save_draft({ agentId: "work", workspaceDir: scratch })
+        .execute("id", { body: "Hello" }));
+      expect(result.error).toContain("mail signature");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a private HTML file afresh and uses only text comments for immediate replies", async () => {
+    const dir = mkdtempSync(resolve("tests", "signatures-"));
+    try {
+      const file = resolve(dir, "signature.html");
+      const { api } = await loadPlugin({ features: ["Mail.Send"], mailSignature: { file, contentType: "html" } });
+      const spy = mockHttpsSeq([TOKEN, 200], ["", 202], ["", 202]);
+      for (const reply_all of [false, true]) {
+        const name = reply_all ? "Alex" : "Sam";
+        writeFileSync(file, "<div>" + name + "<br />Sales &amp; Service</div>", { mode: 0o600 });
+        expect(resultText(await api.tools.m365_mail_reply.execute("id", { ...message, reply_all })).ok).toBe(true);
+        expect(String(spy.mock.calls.at(-1)![0])).toBe("https://graph.microsoft.com/v1.0/me/messages/original/" +
+          (reply_all ? "replyAll" : "reply"));
+        expect(JSON.parse(spy.mock.results.at(-1)!.value.write.mock.calls[0][0]))
+          .toEqual({ comment: "Hi\n\n" + name + "\nSales & Service" });
+      }
+      expect(new URLSearchParams(spy.mock.results[0].value.write.mock.calls[0][0]).get("scope")).toBe("Mail.Send");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["text", "Hi <team>\n& friends", { html: "<b>Sam</b>" }, "Hi &lt;team&gt;<br>&amp; friends<br><br><b>Sam</b>"],
+    ["html", "<p>Hi</p>", { text: "Sam & Co\n<Desk>" }, "<p>Hi</p><br><br>Sam &amp; Co<br>&lt;Desk&gt;"],
+    ["html", "<p>Hi</p><b>Sam</b>", { html: "<b>Sam</b>" }, "<p>Hi</p><b>Sam</b>"],
+    ["text", "Hi\r\n\r\nSam  ", { text: "Sam\n" }, "Hi<br><br>Sam  "],
+  ] as const)("composes a %s reply before the quote without duplicating a trailing block", async (content_type, body, mailSignature, prefix) => {
+    const draft = { id: "draft", conversationId: "thread", isDraft: true };
+    const quote = "<html><head></head><body dir='ltr'><b>Sam</b></body></html>";
+    const spy = mockHttpsSeq([TOKEN, 200],
+      [JSON.stringify({ ...draft, body: { contentType: "html", content: quote } }), 201], [JSON.stringify(draft), 200]);
+    const { api } = await loadPlugin({ features: ["Mail.ReadWrite"], mailSignature });
+    expect(resultText(await api.tools.m365_mail_save_reply_all_draft.execute("id", {
+      message_id: "original", content_type, body,
+    })).is_draft).toBe(true);
+    expect(new URLSearchParams(spy.mock.results[0].value.write.mock.calls[0][0]).get("scope")).toBe("Mail.ReadWrite");
+    expect(spy.mock.calls.slice(1).map(([url, opts]) => [opts.method, String(url)])).toEqual([
+      ["POST", "https://graph.microsoft.com/v1.0/me/messages/original/createReplyAll"],
+      ["PATCH", "https://graph.microsoft.com/v1.0/me/messages/draft"],
+    ]);
+    expect(JSON.parse(spy.mock.results[2].value.write.mock.calls[0][0])).toEqual({
+      body: { contentType: "html", content: quote.replace("<b>", prefix + "<br><br><b>") },
+    });
+  });
+});
 
 describe("threaded reply drafts", () => {
   const draft = { id: "draft/1=", conversationId: "conversation+1=", isDraft: true };

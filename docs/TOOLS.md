@@ -27,6 +27,27 @@ OData string-key form and the corresponding slash-separated path are equivalent.
 `m365_calendars_fetch` reads a rolling window from today and accepts `days_ahead`
 as an alias for `days`.
 
+### Mail signatures
+
+`m365_mail_send`, `m365_mail_save_draft`, `m365_mail_reply` (including
+`reply_all`) and both threaded reply draft tools use the selected account's
+[default signature](CONFIGURATION.md#mail-signatures) when configured.
+
+- Pass `omit_signature: true` to skip the signature, even if you also supply
+  `signature`. The CLI flag is `--omit-signature`.
+- Pass a `signature` string to replace the default for one message. Use the
+  same format as the body. Both options bypass the configured file.
+- A matching signature at the end of the authored body is kept once. Text
+  mixed with HTML is escaped, with line breaks preserved. Immediate replies
+  use a plain-text Graph comment, so HTML signatures lose formatting and
+  must include readable text. Reply drafts retain formatting and put the
+  signature above the quoted conversation.
+
+For example, `carapace-m365 m365-mail-save-draft --body "In progress" --omit-signature`
+saves an unsigned draft. Signatures count toward the full request size limit
+for [mail with attachments](CONFIGURATION.md#local-file-transfers).
+Forwards and calendar invitations are unchanged.
+
 ### Threaded reply drafts
 
 Use `m365_mail_save_reply_draft` to reply to the sender or

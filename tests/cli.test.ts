@@ -61,6 +61,25 @@ it.each([
   });
 });
 
+it.each(["reply", "replyAll"])("keeps only readable signature text in the CLI %s comment", async action => {
+  const html = '<table><tr><td>Sam</td><td><a title="Sales > Support" href="mailto:sam@example.invalid">' +
+    'sam@example.invalid</a></td></tr></table>';
+  vi.stubEnv("M365_MAIL_SIGNATURE", JSON.stringify({ html }));
+  vi.stubEnv("M365_FEATURES", "Mail.Send");
+  vi.stubEnv("M365_TOKEN_BROKER_URL", "https://cli.example.test/table-" + action);
+  vi.stubEnv("M365_TOKEN_BROKER_SECRET", "cli-secret");
+  const spy = mockHttpsSeq(['{"access_token":"test-token"}', 200], ["", 202]);
+  const flags = action === "replyAll" ? ["--reply-all"] : [];
+  expect(await cli("m365-mail-reply", "--message-id", "m", "--body", "Thanks", ...flags)).toMatchObject({ ok: true });
+  expect(spy.mock.calls.slice(1).map(([url, opts]) => [opts.method, String(url)])).toEqual([
+    ["POST", "https://graph.microsoft.com/v1.0/me/messages/m/" + action],
+  ]);
+  expect(JSON.parse(spy.mock.results[0].value.write.mock.calls[0][0])).toEqual({ scopes: ["Mail.Send"] });
+  const payload = JSON.parse(spy.mock.results[1].value.write.mock.calls[0][0]);
+  expect(payload.comment).not.toMatch(/[<>"]|title|Sales|Support|href|mailto:/);
+  expect(payload).toEqual({ comment: "Thanks\n\nSam\nsam@example.invalid" });
+});
+
 it.each(["personal", "family", "all"])("passes the scheduled %s calendar window as days", async calendar => {
   vi.stubEnv("M365_FEATURES", "Calendars.Read");
   expect(await cli("m365-calendars-fetch", calendar, "7")).toMatchObject({ calendar, days: 7 });

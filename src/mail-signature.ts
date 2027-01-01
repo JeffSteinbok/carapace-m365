@@ -1,5 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
+import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { readMailSignature, type TransferContext } from "./local-file.js";
 
 const nonempty = Type.String({ minLength: 1 });
@@ -36,17 +37,32 @@ export function textToHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r\n?|\n/g, "<br>");
 }
 
-// Graph's immediate reply actions take a text comment. Preserve line breaks
-// and common entities from the owner's HTML fragment for that representation.
-const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+// Graph's immediate reply actions take a text comment. Use decoded text nodes
+// only, so attributes and comments never become part of the signature.
+const separateLines = new Set([
+  "br", "p", "div", "li", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6",
+]);
+const nonContent = new Set(["script", "style", "template", "title", "noscript"]);
+
 function visibleText(html: string): string {
-  return html.replace(/<[^<>]*>/g, tag => /^<\/?(?:br|p|div|li|tr|h[1-6])\b/i.test(tag) ? "\n" : "")
-    .replace(/\n+/g, "\n")
-    .replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (_, entity: string) => {
-      if (!entity.startsWith("#")) return entities[entity.toLowerCase()];
-      const code = Number(entity.slice(1).replace(/^x/i, "0x"));
-      return code <= 0x10ffff ? String.fromCodePoint(code) : "�";
-    }).trim();
+  const parts: string[] = [];
+  // Walk iteratively so deeply nested fragments don't exhaust the call stack.
+  const stack: (DefaultTreeAdapterTypes.ChildNode | string)[] = parseFragment(html).childNodes.reverse();
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (typeof node === "string") {
+      parts.push(node);
+    } else if ("value" in node) {
+      parts.push(node.value);
+    } else if ("tagName" in node && !nonContent.has(node.tagName)) {
+      if (separateLines.has(node.tagName)) {
+        parts.push("\n");
+        stack.push("\n");
+      }
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
+    }
+  }
+  return parts.join("").replace(/\u00a0/g, " ").split("\n").map(line => line.trim()).filter(Boolean).join("\n");
 }
 
 // Match a complete trailing block in the authored part only. A name in the

@@ -40,8 +40,9 @@ as an alias for `days`.
 - A matching signature at the end of the authored body is kept once. Text
   mixed with HTML is escaped, with line breaks preserved. Immediate replies
   use a plain-text Graph comment, so HTML signatures lose formatting and
-  must include readable text. Reply drafts retain formatting and put the
-  signature above the quoted conversation.
+  must include readable text. Table cells appear on separate lines and
+  links contribute only their displayed text. Reply drafts retain formatting
+  and put the signature above the quoted conversation.
 
 For example, `carapace-m365 m365-mail-save-draft --body "In progress" --omit-signature`
 saves an unsigned draft. Signatures count toward the full request size limit

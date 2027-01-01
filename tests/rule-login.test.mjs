@@ -21,7 +21,9 @@ it.each([
   ["--scopes", "MailboxSettings.ReadWrite Mail.ReadWrite", all],
   ["--features", "Mail.ReadWrite,MailboxSettings.ReadWrite", all.slice(0, -1)],
   ["--features", "Mail.ReadWrite,MailboxSettings.ReadWrite", all.slice(1)],
-])("checks the entire mocked device grant for %s %s (%j)", async (flag, selection, grants) => {
+  ...["Notes.Read", "Notes.ReadWrite", "Notes.Create", "Files.Read"].map(scope => ["--features", scope, [scope], [scope]]),
+  ["--features", "Notes.Read,Notes.Create", ["Notes.Read"], ["Notes.Read", "Notes.Create"]],
+])("checks the entire mocked device grant for %s %s (%j)", async (flag, selection, grants, requested = all) => {
   vi.resetModules();
   dir = mkdtempSync(join(tmpdir(), "rule-login-"));
   const output = join(dir, "mock-token");
@@ -38,12 +40,12 @@ it.each([
   await import("../scripts/login.mjs");
   expect(http).toHaveBeenCalledTimes(2);
   expect(http.mock.calls[0][1].body.get("scope").split(" ").sort())
-    .toEqual([...all, "offline_access", "openid"].sort());
+    .toEqual([...requested, "offline_access", "openid"].sort());
   for (const [, init] of http.mock.calls) {
     expect(init.redirect).toBe("error");
     expect(init.signal).toBeInstanceOf(AbortSignal);
   }
-  if (grants.length === all.length) {
+  if (grants.length === requested.length) {
     expect(readFileSync(output, "utf8")).toBe("test-only\n");
     if (process.platform !== "win32") expect(statSync(output).mode & 0o777).toBe(0o600);
   } else {

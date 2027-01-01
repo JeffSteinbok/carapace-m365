@@ -24,6 +24,8 @@ const optional = [
   "m365_calendars_rsvp",
   "m365_contacts_lookup_phone",
   "m365_contacts_search",
+  "m365_files_sharing",
+  "m365_files_versions",
   "m365_mail_check_reply",
   "m365_mail_edit_draft",
   "m365_mail_follow_up",
@@ -37,6 +39,13 @@ const optional = [
   "m365_mailbox_disable_auto_replies",
   "m365_mailbox_get_auto_replies",
   "m365_mailbox_schedule_auto_replies",
+  "m365_notes_append",
+  "m365_notes_create",
+  "m365_notes_notebooks",
+  "m365_notes_pages",
+  "m365_notes_read",
+  "m365_notes_search",
+  "m365_notes_sections",
   "m365_tasks_checklist_create",
   "m365_tasks_checklist_delete",
   "m365_tasks_checklist_list",
@@ -55,7 +64,7 @@ it("covers the 1.7 registry and new tools in the manifest, policy and full regis
   expect(registered([...M365_FEATURES])).toEqual(names.sort());
   names.push(...optional);
   names.sort();
-  expect(names.every(name => /^m365_(mail|contacts|calendars|files|tasks|mailbox)_[a-z_]+$/.test(name))).toBe(true);
+  expect(names.every(name => /^m365_(mail|contacts|calendars|files|tasks|mailbox|notes)_[a-z_]+$/.test(name))).toBe(true);
   expect(Object.keys(TOOL_REQUIRED_FEATURE).sort()).toEqual(names);
   expect(createEntry().contracts?.tools.slice().sort()).toEqual(names);
   expect(registered([...M365_FEATURES], optional)).toEqual(names);
@@ -67,8 +76,9 @@ it("covers the 1.7 registry and new tools in the manifest, policy and full regis
 it("preserves the default and each individual capability without accepting old spellings", () => {
   vi.stubEnv("M365_FEATURES", "");
   try {
-    expect([...Object.values(v2.features), "Contacts.Read", "Calendars.ReadBasic"].sort()).toEqual([...M365_FEATURES].sort());
-    expect(M365_FEATURES).toHaveLength(13);
+    expect([...Object.values(v2.features), "Contacts.Read", "Calendars.ReadBasic",
+      "Notes.Create", "Notes.Read", "Notes.ReadWrite"].sort()).toEqual([...M365_FEATURES].sort());
+    expect(M365_FEATURES).toHaveLength(16);
     for (const [key, oldNames] of Object.entries(previous)) {
       const feature = v2.features[key as keyof typeof v2.features];
       if (key !== "default") {

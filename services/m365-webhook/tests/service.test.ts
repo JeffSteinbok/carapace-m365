@@ -612,6 +612,7 @@ describe("multiple broker accounts", () => {
     const first = account("first", true);
     const second = account("second", false);
     first.context.config.features.push("MailboxSettings.ReadWrite", "Contacts.Read", "Calendars.ReadBasic");
+    first.context.config.features.push("Files.Read", "Notes.Create", "Notes.Read", "Notes.ReadWrite");
     second.context.config.features.push("MailboxSettings.Read");
     const delivery = vi.spyOn(dispatch, "dispatchResults")
       .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
@@ -633,12 +634,19 @@ describe("multiple broker accounts", () => {
       expect(JSON.parse((await callServer(port, { body, authorization: "Bearer first-secret" })).body).access_token).toBe("first-token");
       expect(JSON.parse((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).body).access_token).toBe("second-token");
 
-      for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite", "Contacts.Read", "Calendars.ReadBasic"]) {
+      for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite", "Contacts.Read", "Calendars.ReadBasic",
+        "Files.Read", "Notes.Create", "Notes.Read", "Notes.ReadWrite"]) {
         const body = { scopes: [scope] };
         expect((await callServer(port, { body, authorization: "Bearer first-secret" })).status).toBe(200);
+        expect(first.context.tokenSource.getToken).toHaveBeenLastCalledWith([scope]);
         expect((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).status)
           .toBe(scope === "MailboxSettings.Read" ? 200 : 403);
       }
+      const calls = vi.mocked(first.context.tokenSource.getToken).mock.calls.length;
+      for (const scope of ["Notes.Read.All", "Notes.ReadWrite.All", "Files.ReadWrite"]) {
+        expect((await callServer(port, { body: { scopes: [scope] }, authorization: "Bearer first-secret" })).status).toBe(403);
+      }
+      expect(first.context.tokenSource.getToken).toHaveBeenCalledTimes(calls);
       expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["MailboxSettings.ReadWrite"]);
       expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["Contacts.Read"]);
       expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["Calendars.ReadBasic"]);

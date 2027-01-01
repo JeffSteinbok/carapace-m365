@@ -33,6 +33,8 @@ function resourceSegments(pathname: string): string[] {
     if (key) segments.splice(at, 1, key[1], key[2].replace(/''/g, "'"));
   }
   expandKey(index, /^(calendars|mailFolders|lists|messages)\('((?:[^']|'')+)'\)$/);
+  if (segments[3] === "onenote") expandKey(4, /^(notebooks|sections)\('((?:[^']|'')+)'\)$/);
+  if (segments[3] === "drive") expandKey(4, /^(items)\('((?:[^']|'')+)'\)$/);
   if (segments[3] === "todo" && segments[4] === "lists") {
     expandKey(6, /^(tasks)\('((?:[^']|'')+)'\)$/);
   }

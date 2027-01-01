@@ -99,7 +99,7 @@ export async function httpRequest(
     Accept: "application/json",
     ...extraHeaders,
   };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined) headers["Content-Type"] ??= "application/json";
   if (body !== undefined && Buffer.byteLength(body) > GRAPH_JSON_LIMIT) {
     throw new Error("Microsoft Graph request exceeds 8 MiB");
   }
@@ -226,6 +226,7 @@ export async function readCollection(token: string, initial: string, resource: s
   headers?: Record<string, string>;
   limit?: number;
   matches?: (row: GraphRow) => boolean;
+  verifyPage?: () => Promise<void>;
   maxResponseBytes?: number;
 } = {}) {
   const rows: GraphRow[] = [];
@@ -237,6 +238,7 @@ export async function readCollection(token: string, initial: string, resource: s
   for (;;) {
     seen.add(path);
     const page = await graphGet(token, path, options.headers, options.maxResponseBytes) as GraphRow;
+    if (options.verifyPage) await options.verifyPage();
     if (!Array.isArray(page.value) || page.value.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
       throw new Error(calendar ? "Microsoft Graph did not return a calendar page"
         : `Invalid Microsoft Graph ${resource === "mail" ? "mail search" : resource} response`);

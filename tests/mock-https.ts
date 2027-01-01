@@ -6,8 +6,9 @@ export type MockResponse = [string | Buffer[], number, ((res: NodeJS.EventEmitte
 export function mockHttpsSeq(...responses: MockResponse[]) {
   const spy = vi.spyOn(https, "request").mockImplementation(() => { throw new Error("Unexpected Graph request"); });
   for (const [body, status, finish] of responses) {
-    const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void };
+    const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; resume: () => void; destroy: () => void };
     res.statusCode = status;
+    res.destroy = vi.fn();
     res.resume = () => {};
     const req = new EventEmitter() as NodeJS.EventEmitter & { destroy: () => void; end: () => void; write: () => void };
     req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();

@@ -55,12 +55,17 @@ permissions**, select only the capabilities you intend to use:
 | `Calendars.ReadWrite` | Modify calendars; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read To Do tasks | `Tasks.Read` |
 | `Tasks.ReadWrite` | Modify To Do tasks; also enables reads | `Tasks.ReadWrite` |
-| `Files.Read` | Read/download OneDrive | `Files.Read` |
+| `Files.Read` | Read/download OneDrive, inspect versions and sharing | `Files.Read` |
 | `Files.ReadWrite` | Modify OneDrive; also enables reads | `Files.ReadWrite` |
+| `Notes.Create` | Discover notebooks and sections and create pages | `Notes.Create` |
+| `Notes.Read` | Discover notebooks, sections and pages, read and search text | `Notes.Read` |
+| `Notes.ReadWrite` | Append text to existing pages | `Notes.ReadWrite` |
 | Login-only | Issue refresh tokens during login | `offline_access` |
 
 Version 2 uses these names for local feature selection. Login requests both
-ReadWrite and Read for each writer. Mail.Send stays independent. Consent
+ReadWrite and Read for each writer outside OneNote. Select each Notes scope
+individually for the [OneNote tools](TOOLS.md#optional-onenote-tools).
+Mail.Send stays independent. Consent
 does not replace per-account tool policy or local authorization. Mailbox
 settings grants apply more broadly than Inbox rules.
 

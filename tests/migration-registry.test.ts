@@ -1,3 +1,4 @@
+import { fixture } from "./account-fixture.js";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { createEntry, TOOL_REQUIRED_FEATURE } from "../src/index.js";
@@ -10,7 +11,10 @@ import previous from "./fixtures/registry-1.7.json";
 function registered(features?: string[], optionalTools: string[] = []) {
   const names: string[] = [];
   createEntry().register({
-    pluginConfig: features ? { features, optionalTools } : {},
+    pluginConfig: fixture({ ...(features && { features }), optionalTools,
+      tokenBrokerUrl: "https://broker.invalid/token", tokenBrokerSecret: "fake-secret",
+      mailStorePath: "/private/test/mail.sqlite", inboxRuleAccess: { agent: "test", senderGroup: "owner" },
+    }),
     registerTool(_tool, opts) { names.push(opts!.name!); },
   });
   return names.sort();

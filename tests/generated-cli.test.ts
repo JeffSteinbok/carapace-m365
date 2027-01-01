@@ -1,3 +1,5 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 
@@ -216,3 +218,55 @@ it("blocks an invalid preset and submits only the selected category color", () =
   expect(result.wire[1]).toEqual({ url: base + "/me/outlook/masterCategories/abc%3D", method: "PATCH", body: { color: "preset0" } });
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: true });
 });
+
+it("isolates a private operator profile across broker, OAuth, Graph and no-request denials", () => {
+  const dir = mkdtempSync(resolve("tests", "operator-v3-"));
+  try {
+    const path = resolve(dir, "accounts.json");
+    const env = { M365_CLI_PROFILE: path };
+    const save = (accounts: object) => writeFileSync(path, JSON.stringify({ accounts }), { mode: 0o600 });
+    const a = { tokenBrokerUrl: "https://broker.invalid/token/legacy", tokenBrokerSecret: "mock-secret-alpha",
+      features: ["Mail.ReadWrite", "Mail.Send", "Files.Read"], oneDriveDeniedPaths: ["Secret"] };
+    const b = { directTokenStatePath: resolve(dir, "state.json"), refreshToken: "fake-seed", features: ["Mail.Read"] };
+    const call = (args: string[], responses: unknown[] = []) => invoke("Tasks.ReadWrite", "", [...args, "--json"], responses, env);
+    const inbox = ["m365-mail-list-inbox"];
+    const send = ["m365-mail-send", "user@example.invalid", "Hello", "Body"];
+    save({ alpha: a, beta: b });
+    const ambiguous = call(inbox);
+    expect(ambiguous.stdout).toContain("alpha, beta");
+    expect(ambiguous.wire).toEqual([]);
+    for (const args of [
+      [...inbox, "--account", "unknown"], [...inbox, "--account", "beta", "--account=alpha"],
+      [...inbox, "--agent-id", "main"], [...inbox, "--sender", "who"], [...send, "--account", "beta"],
+      ["m365-files-read", "--path", "Secret/x"], ["m365-tasks-list"], ["m365-mail-thread"],
+    ]) expect(call(args).wire, args.join(" ")).toEqual([]);
+    expect(existsSync(b.directTokenStatePath)).toBe(false);
+    const broker = call([...inbox, "--account=alpha"], [grant("Mail.Read"), [200, { value: [] }]]);
+    expect(broker.wire[0]).toEqual({ url: a.tokenBrokerUrl, method: "POST", body: { scopes: ["Mail.Read"] } });
+    expect(JSON.parse(broker.stdout)).toMatchObject({ count: 0, account: { alias: "alpha" } });
+    const direct = call([...inbox, "--account", "beta"], [
+      [200, { access_token: "direct", refresh_token: "new-seed", scope: "Mail.Read" }], [200, { value: [] }],
+    ]);
+    expect(direct.wire[0]).toMatchObject({ url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+      body: { scope: "Mail.Read" } });
+    expect(direct.wire[1].url).toBe(broker.wire[1].url);
+    expect(JSON.parse(readFileSync(b.directTokenStatePath, "utf8"))).toEqual({ refreshToken: "new-seed" });
+    const write = call(send, [grant("Mail.Send"), [503, {}]]);
+    expect(write.wire.map(row => row.url)).toEqual([a.tokenBrokerUrl, base + "/me/sendMail"]);
+    expect(write.stdout).toContain("503");
+    const refused = call([...inbox, "--account=alpha"], [[403, {}]]);
+    expect(refused.wire.map(row => row.url)).toEqual([a.tokenBrokerUrl]);
+    save({ alpha: { ...a, agents: { main: ["*"] } } });
+    const forged = call(inbox);
+    expect(forged.wire).toEqual([]);
+    expect(forged.status).toBe(1);
+    expect(forged.stderr + forged.stdout).not.toContain(a.tokenBrokerSecret);
+    save({ alpha: a });
+    expect(call(inbox, [grant("Mail.Read"), [200, { value: [] }]]).wire[0].url).toBe(a.tokenBrokerUrl);
+    chmodSync(path, 0o644);
+    expect(call(inbox).wire).toEqual([]);
+    save({});
+    chmodSync(path, 0o600);
+    expect(call(inbox).wire).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20000);

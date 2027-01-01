@@ -13,7 +13,7 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 **Using a terminal?** [Run the standalone M365 CLI without OpenClaw](docs/CLI.md). The guide covers personal sign-in, broker access and JSON output.
 
 > [!WARNING]
-> Version 2.0 renames all 43 tools without aliases. See the [migration guide](migration/1_7_to_2_0.md).
+> **v3.0.0 breaks agent permissions and configuration.** Every OpenClaw account needs a name, explicit features and agent assignments. Keep v2 running until you compare [complete v2](docs/examples/v2.json) and [v3](docs/examples/v3.json) configurations with the [offline migration validator](docs/MIGRATION.md). For earlier tool renames see [1.7 to 2.0](migration/1_7_to_2_0.md).
 
 ## Key features
 
@@ -22,7 +22,7 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 - Track tasks and complete them in Microsoft To Do.
 - Find and organize OneDrive files, inspect versions and check visible sharing permissions.
 - Search and read OneNote text, create pages and append notes.
-- Connect multiple accounts with a separate agent for each person.
+- Give an agent access to one or several accounts with per-operation account selection.
 - Use the token broker to refresh credentials and receive Inbox notifications through webhooks.
 - Limit Microsoft Graph permissions and require approval for sensitive actions.
 - Preview tool renames with the [VS Code migration agent](migration/1_7_to_2_0.md).
@@ -63,11 +63,9 @@ single-process use.
 
 ## Quick start
 
-Use Node.js 24 for the login script and build. The commands below use a
-personal account and enable mail, calendar and task writes by default.
-For a read-only mailbox, add `--features Mail.Read` when signing in, set
-`M365_FEATURES=Mail.Read` on the broker and use `"features": ["Mail.Read"]`
-in the plugin.
+Use Node.js 24 for the login script and build. This example starts with
+a personal mailbox and `Mail.Read`. Use the same feature list for interactive
+login, the broker and the plugin account.
 
 ### 1. Register an app and sign in
 
@@ -90,7 +88,7 @@ Clone this repository to run the login script and broker service:
 ```sh
 git clone https://github.com/JeffSteinbok/carapace-m365.git
 cd carapace-m365
-npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --device-code --token-file "$HOME/m365-refresh-token.private"
+npm run login -- --features Mail.Read --client-id YOUR_CLIENT_ID --tenant consumers --device-code --token-file "$HOME/m365-refresh-token.private"
 ```
 
 Open Microsoft's verification address shown by the script
@@ -99,7 +97,7 @@ the displayed code, and sign in to the intended account. Use a new token file
 for each login. Keep it private and outside version control. For browser
 sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
-The default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`.
+The login and single-user CLI default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`.
 OneDrive, OneNote and Outlook Inbox rules are separate opt-ins. Login checks that
 Microsoft granted every requested delegated scope before saving anything.
 Use the bundled public client only with `consumers`. Work and mixed tenants
@@ -107,7 +105,7 @@ require your own app. Give each direct-mode work profile a separate
 `M365_DIRECT_TOKEN_STATE_PATH` outside the default personal state file.
 
 ```powershell
-npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file "$HOME/m365-refresh-token.private"
+npm run login -- --features Mail.Read --client-id YOUR_CLIENT_ID --tenant consumers --token-file "$HOME/m365-refresh-token.private"
 ```
 
 ### Rotate an existing mailbox
@@ -184,7 +182,7 @@ Set at least:
 M365_CLIENT_ID=your-app-client-id
 M365_TENANT=consumers
 M365_REFRESH_TOKEN=the-token-from-login
-M365_FEATURES=Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite
+M365_FEATURES=Mail.Read
 M365_TOKEN_BROKER_SECRET=a-long-random-secret
 M365_WEBHOOK_URL=https://your-public-host/m365/webhook
 M365_WEBHOOK_CLIENT_STATE=another-long-random-secret
@@ -293,9 +291,14 @@ For more than one mailbox or identity, see [Multiple broker accounts](#multiple-
       "m365": {
         "enabled": true,
         "config": {
-          "features": ["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"],
-          "tokenBrokerUrl": "http://127.0.0.1:18790/token",
-          "tokenBrokerSecret": "${M365_TOKEN_BROKER_SECRET}"
+          "accounts": {
+            "personal": {
+              "features": ["Mail.Read"],
+              "agents": { "main": ["Mail.Read"] },
+              "tokenBrokerUrl": "http://127.0.0.1:18790/token",
+              "tokenBrokerSecret": "${M365_TOKEN_BROKER_SECRET}"
+            }
+          }
         }
       }
     }
@@ -303,8 +306,7 @@ For more than one mailbox or identity, see [Multiple broker accounts](#multiple-
 }
 ```
 
-If only `tokenBrokerSecret` is configured, the URL defaults to
-`http://127.0.0.1:18790/token`. Non-loopback broker URLs must use HTTPS.
+Specify both broker fields. Non-loopback broker URLs must use HTTPS.
 
 ```sh
 openclaw gateway restart
@@ -321,9 +323,15 @@ For migration or a single process without the webhook broker:
       "m365": {
         "enabled": true,
         "config": {
-          "features": ["Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"],
-          "clientId": "${M365_CLIENT_ID}",
-          "refreshToken": "${M365_REFRESH_TOKEN}"
+          "accounts": {
+            "personal": {
+              "features": ["Mail.Read"],
+              "agents": { "main": ["Mail.Read"] },
+              "clientId": "${M365_CLIENT_ID}",
+              "refreshToken": "${M365_REFRESH_TOKEN}",
+              "directTokenStatePath": "/srv/private/m365/personal.json"
+            }
+          }
         }
       }
     }
@@ -333,14 +341,9 @@ For migration or a single process without the webhook broker:
 
 `clientSecret` is optional. Public PKCE clients do not have one.
 
-Direct mode is strictly a single-process fallback. It persists the authoritative
-refresh token at `~/.openclaw/state/m365-direct-token.json` by default, using an
-atomic replacement and restrictive permissions where supported. Override the
-path with `directTokenStatePath` or `M365_DIRECT_TOKEN_STATE_PATH`.
-Choose a separate state path when switching accounts.
-Once present, the state token takes precedence over configuration and
-environment values. Multiple plugin
-processes must use broker mode so only one process owns refresh-token rotation.
+Each direct account requires its own absolute `directTokenStatePath`.
+Once created, its refresh token takes precedence over the seed. Use a single
+writer per file. For concurrent clients, use the broker.
 
 ## Least-privilege permissions
 
@@ -368,16 +371,15 @@ Choose the narrowest delegated permission that supports the desired operation.
 
 Outside OneNote, a ReadWrite feature enables the corresponding read tools.
 Login requests both scope names. The three OneNote features, `Mail.Send`
-and `Calendars.ReadBasic` stay independent. Feature spelling is
-case-insensitive. The local mail store search requires the `Mail.Read`
-feature and a configured store but uses no Graph token. That search and
-meeting creation remain default-account only. Mailbox settings grants
+and `Calendars.ReadBasic` stay independent. Use canonical spelling in v3 JSON. The local mail store search requires the `Mail.Read`
+feature and a configured store but uses no Graph token. Set `mailStorePath` on its owning account.
+Meeting creation requires an individual opt-in and personal calendar write access. Mailbox settings grants
 extend beyond Inbox rules. Local sender and approval checks, calendar
 ACLs and file restrictions remain separate from OAuth consent.
 
 Three independent layers enforce permissions.
 
-1. The plugin checks each account's `features` and any required `optionalTools` entries.
+1. The plugin intersects the agent and account features, checks tool restrictions and opt-ins, then checks the selected account’s resources.
 2. The broker rejects scopes outside its own `M365_FEATURES` allowlist before
    contacting Microsoft.
 3. Microsoft issues tokens only for delegated scopes actually consented by the
@@ -413,7 +415,7 @@ Set the same `features` on the plugin and broker for each account. Choose
 | Setting | What it controls |
 |---|---|
 | `tokenBrokerUrl`, `tokenBrokerSecret` | Where the plugin requests access tokens and how it authenticates |
-| `accounts`, `defaultAgents` | Which agents can use each [broker account](#multiple-broker-accounts) |
+| `accounts.<alias>.agents`, `toolAgents` | Which agents can use each [broker account](#multiple-broker-accounts) |
 | `mailSignature` | [Default signature](docs/CONFIGURATION.md#mail-signatures) for new messages, replies and drafts on this account |
 | `access.calendars` | [Calendar read and write permissions](docs/CONFIGURATION.md#calendar-access-control) |
 | `allowCalendarDeletion`, `attachmentSaveDirectory` | [Event deletion and local attachment storage](docs/CONFIGURATION.md#calendar-deletion-and-attachment-storage) |
@@ -431,8 +433,7 @@ linked tasks, checklists and reviewed draft editing and submission.
 [Calendar and mailbox tools](docs/TOOLS.md#optional-calendar-tools) add
 masked availability, recurrence and invitation controls, categories and
 scheduled out-of-office replies. Each needs a separate
-[account opt-in](docs/CONFIGURATION.md#optional-tools). Existing accounts
-keep their current tool set.
+[account opt-in](docs/CONFIGURATION.md#optional-tools).
 Use the full command first in the generated CLI, replacing underscores with hyphens.
 
 For human review, use [`m365_mail_save_reply_draft` or `m365_mail_save_reply_all_draft`](docs/TOOLS.md#threaded-reply-drafts)
@@ -463,17 +464,16 @@ to save an unsent reply with the quoted thread. Both work with `Mail.ReadWrite` 
 
 ## Multiple broker accounts
 
-Since 1.5.0, a single install can serve several Microsoft accounts, each mapped
-to its own OpenClaw agents. A household can give each person their own agent,
-connected only to that person's Outlook mail, calendar, To Do and OneDrive:
+An agent can use the same tool for multiple accounts. For example,
+`m365_calendars_query_events` accepts `{"account":"sam","after":"2027-01-01"}`.
+If exactly one account is eligible for that operation, omit `account`.
+With two eligible accounts, omitting it returns only those aliases. No
+assignment grants no access. See [account routing](docs/CONFIGURATION.md#account-routing)
+and the [feature and tool matrix](docs/TOOLS.md#feature-and-tool-matrix).
 
-- **Separate accounts:** each account has its own sign-in, refresh token, Graph
-  webhook subscription, mail rules and notification channel in the token broker.
-- **Strict mapping:** an agent mapped to an account uses only that account.
-  Once accounts are mapped, agents that aren't assigned to one are refused.
-- **Shared family calendars:** these can be shared across agents, with read and
-  write rules for each agent ([Calendar access control](docs/CONFIGURATION.md#calendar-access-control)).
-  Private events on shared calendars are masked.
+Everyone able to invoke a shared agent can potentially use all of its grants.
+For per-person restrictions, enforce trusted sender checks or use separate
+agents. Keep hard approvals for sensitive operations.
 
 ### Broker and plugin setup
 
@@ -493,13 +493,9 @@ subscription. All accounts use the same webhook URL. The service routes
 notifications by subscription ID and validates the matched account's client
 state. Unknown or stale subscriptions are ignored without replaying the batch. Each account requires an `allowedAgents` array that limits its rule file's agent and decision routes.
 
-In plugin config, use `accounts.<account-id>` with `agents`,
-`tokenBrokerUrl`, `tokenBrokerSecret`, `features` and optional calendar
-names and access rules. OpenClaw's agent context selects the account. Mapped
-agents use that broker exclusively. Use `defaultAgents` to explicitly assign agents to the default account. Unassigned or multiply assigned agents cannot use these tools.
-To show a safe account label and each tool's required feature, configure
-[`accountAlias`](docs/CONFIGURATION.md#account-routing) on the relevant account.
-The local mail store and meeting invitation tools are unavailable to mapped agents.
+An account's public alias may differ from its broker route. Preserve each
+existing URL, state path, subscription and inbound mail policy. Configure
+agent grants independently in [the plugin](docs/CONFIGURATION.md#account-routing).
 
 For remote sign-in, use `npm run login -- --device-code --token-file <new-private-path>`
 with the account's scopes. Enable public client flows in the app registration
@@ -513,7 +509,7 @@ additional read-only mailbox called `shared` in the broker account file:
 {
   "accounts": {
     "shared": {
-      "agents": ["shared-assistant"],
+      "agents": { "shared-assistant": ["Mail.Read"] },
       "tokenBrokerUrl": "http://127.0.0.1:18790/token/shared",
       "tokenBrokerSecret": "${M365_SHARED_BROKER_SECRET}",
       "features": ["Mail.Read"]

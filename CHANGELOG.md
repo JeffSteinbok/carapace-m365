@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### 3.0.0 breaking changes · 2027-01-01 (Pacific)
+
+- Replace primary and additional account routing with named accounts, explicit
+  agent feature grants and one tool per operation. Existing OpenClaw configs
+  must migrate. See the [validator and rollback guide](docs/MIGRATION.md).
+- Require calendar write ACLs on named accounts, mask private family events
+  by default and isolate direct state, broker credentials, mail stores and
+  optional meeting invitations. Reject excluded OneDrive paths before auth.
+- Add private operator profiles and `--account` to the generated CLI. Single
+  account environment use remains available.
+
+### Other changes
+
 - 2027-01-01 (Pacific) — Add separate opt-ins for OneDrive version history
   and caller-visible sharing summaries without sharing URLs. Recheck folder
   exclusions on each page. Add OneNote discovery, bounded text search and

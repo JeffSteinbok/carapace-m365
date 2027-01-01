@@ -72,7 +72,44 @@ node dist/bin/m365.js m365-calendars-fetch personal 7 --json
 
 Replace the example URL with your account route. See [broker setup](../services/m365-webhook/README.md). Use a separate environment for each account. This CLI selects one account per invocation from its configuration. It does not inherit an OpenClaw agent's identity, allowlist or approval hooks. Keep credentials away from untrusted callers. Operations that require a trusted sender cannot be authorized by a CLI flag.
 
+## Private multi-account operator profiles
+
+Set `M365_CLI_PROFILE` to an operator-owned regular JSON file (mode `0600`, no links) in a private directory on a POSIX host. Protect the file like a credential. The profile replaces the single-account environment, including optional tools, signatures and OneDrive exclusions. It accepts no OpenClaw agent map, tool agent filter, Inbox rule access, publication grants or SecretRefs. Anyone with the profile can use every configured operation subject to resource checks. Never provide it to an agent shell.
+
+After preparing a direct state file as above, a profile could contain the following accounts. Replace the paths and fake broker secret privately. Use the broker for concurrent callers.
+
+```json
+{
+  "accounts": {
+    "alex": {
+      "directTokenStatePath": "/srv/private/alex/state.json",
+      "features": ["Mail.Read"]
+    },
+    "sam": {
+      "tokenBrokerUrl": "https://broker.example.invalid/token/partner",
+      "tokenBrokerSecret": "<sam-secret>",
+      "features": ["Mail.Read", "Calendars.Read"]
+    }
+  }
+}
+```
+
+```bash
+export M365_CLI_PROFILE="$HOME/.config/carapace-m365/operator.json"
+node dist/bin/m365.js --help
+node dist/bin/m365.js m365-mail-list-inbox --account sam --limit 5 --json
+node dist/bin/m365.js m365-calendars-fetch personal 7 --json
+```
+
+The inbox requires `--account` here. Calendar fetch has only one choice, `sam`. Always put the full command first and specify the alias with `--account NAME` or `--account=NAME`. Avoid positional selectors. Unknown aliases and identity flags cannot add access. Never retry on another account after a failure. Check both the exit status and any JSON `error` before using the result. Keep the account with reviewed drafts, event IDs and cursors.
+
+Named profiles use the [same feature matrix](TOOLS.md#feature-and-tool-matrix) and resource defaults as named plugin accounts. A calendar write needs an explicit ACL grant that a senderless operator can satisfy, such as `"write":["*"]` in a private operator-only policy. Inbox rules and workspace transfers require trusted host context. Single-account environment mode retains the original calendar defaults, optional display label and direct state fallback. It rejects `--account`. Unset `M365_CLI_PROFILE` completely to return to that mode.
+
 ## Troubleshooting
+
+- **Specify account** — Choose an alias listed for this operation. A different operation can have a different set of aliases.
+- **Cannot read profile** — Check ownership, permissions, JSON, links and the file path. An invalid profile stops the command.
+- **Permissions changed** — Refresh the host’s tools. Verify which account a pending write originally targeted.
 
 - **Missing command** — Check `M365_FEATURES` and [optional tool settings](CONFIGURATION.md#optional-tools). For example, contact search needs both `Contacts.Read` and `M365_OPTIONAL_TOOLS=m365_contacts_search`. Run help again.
 - **Access denied** — Check consent, the requested account and any broker allowlist. Enabling a feature locally does not grant access. For new direct consent use a fresh private profile, verify it, then retire the old credentials.

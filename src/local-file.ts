@@ -18,6 +18,7 @@ interface Account {
   localTransfers?: TransferRoots;
   attachmentSaveDirectory?: string;
   directTokenStatePath?: string;
+  mailStorePath?: string;
   signatureFile?: string;
 }
 export interface TransferContext {
@@ -126,8 +127,8 @@ export async function checkIsolation(accounts: Account[], workspace?: string, wo
   }
   if (!roots.length && !workspaceDownload) return;
   const protectedPaths = [
-    process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
-    ...accounts.flatMap(a => [a.attachmentSaveDirectory, a.directTokenStatePath]),
+    process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH, process.env.M365_CLI_PROFILE,
+    ...accounts.flatMap(a => [a.attachmentSaveDirectory, a.directTokenStatePath, a.mailStorePath]),
   ];
   async function protect(path: string, state = false) {
     const canonical = await canonicalIfPresent(path);
@@ -227,9 +228,9 @@ export async function readMailSignature(path: string, context?: TransferContext)
     const parent = dirname(path);
     await checkRoot(parent);
     const excluded = [
-      context.workspace, stateDirectory(), process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
+      context.workspace, stateDirectory(), process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH, process.env.M365_CLI_PROFILE,
       ...context.accounts.flatMap(account => [
-        account.attachmentSaveDirectory, account.directTokenStatePath, ...(account.reportDirectories ?? []),
+        account.attachmentSaveDirectory, account.directTokenStatePath, account.mailStorePath, ...(account.reportDirectories ?? []),
         ...Object.values(account.localTransfers ?? {}).filter(isAbsolute),
       ]),
     ];

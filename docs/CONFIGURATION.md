@@ -1,8 +1,14 @@
 # Configuration
 
-| Plugin field | Environment | Purpose |
+> **v3 breaking change.** Start with the [migration guide](MIGRATION.md). The only plugin config key is `accounts`. Every field below belongs on an individual named account. Environment values in this table apply only to the single-user standalone CLI. OpenClaw may resolve configured secret references.
+
+| Account field | Single-user CLI | Purpose |
 |---|---|---|
-| `accountAlias` | `M365_ACCOUNT_ALIAS` | Optional public account label for tools and results |
+| `accounts` key | `M365_ACCOUNT_ALIAS` | Public label in tools and results. In environment mode it is display-only |
+| `agents` | Unavailable | Agent ID to feature list. Omission grants nothing |
+| `toolAgents` | Unavailable | Additional restrictions keyed by exact tool name |
+| `mailStorePath` | `M365_MAIL_STORE_PATH` | Absolute path of this account’s private SQLite store |
+| `inboxRuleAccess` | Unavailable | Exact Inbox rule agent, sender group and owner approval key |
 | `clientId` | `M365_CLIENT_ID` | Azure application/client ID |
 | `clientSecret` | `M365_CLIENT_SECRET` | Optional confidential-client secret |
 | `refreshToken` | `M365_REFRESH_TOKEN` | Direct-mode refresh token |
@@ -24,7 +30,7 @@
 ## Optional tools
 
 List each [optional tool](TOOLS.md#optional-mail-contacts-and-to-do-tools)
-by its full underscore name on the default account or inside the relevant
+by its full underscore name inside the relevant
 `accounts.<id>`. Omitted lists enable none. Mapped accounts inherit no
 opt-ins. For example, a read-only account could use this fragment.
 
@@ -80,9 +86,7 @@ To create pages, add `Notes.Create` and `m365_notes_create`. To append, add
 
 ## Mail signatures
 
-Set `mailSignature` in the plugin configuration for the default mailbox or
-inside an individual `accounts.<id>` entry. Mapped accounts never inherit
-the default mailbox's signature. Omit the setting to leave a mailbox unsigned.
+Set `mailSignature` inside the individual `accounts.<alias>` entry. Omit the setting to leave a mailbox unsigned.
 Choose one source per mailbox.
 
 | Source | Example setting |
@@ -110,20 +114,43 @@ No additional Graph permissions are required.
 
 ## Account routing
 
-With no mappings the plugin uses the default account. Once `accounts` or
-`defaultAgents` is set, the host agent must belong to exactly one account.
-Use `defaultAgents` for the default account and `accounts.<id>.agents` for
-each additional broker account. Give each mapping its own `features`,
-`tokenBrokerUrl` and `tokenBrokerSecret`. Duplicate routes or secrets
-disable the affected mappings. See [broker setup](../README.md#multiple-broker-accounts).
-Mapped accounts may also set `oneDriveDeniedPaths` individually.
+Use public aliases of 1–32 ASCII letters, digits, underscores or hyphens
+beginning with a letter. Avoid JavaScript object member names. Aliases must
+be distinct even when lowercased. Supply their exact spelling in calls.
+The following plugin configuration gives `shared` two calendar choices and
+a single inbox. Only `main` can read a full message.
 
-Set `accountAlias` on an account to display its label and the tool's required
-feature, for example `"account": {"alias":"Office","access":"Mail.Read"}`.
-Use a non-sensitive label of 1–32 ASCII letters, digits, underscores or
-hyphens beginning with a letter. Leave it unset to omit these diagnostics.
-The label never selects an account. A displayed feature describes the local
-tool requirement. Consent, approvals, sender checks and file policies still apply.
+```json
+{
+  "accounts": {
+    "alex": {
+      "tokenBrokerUrl": "https://broker.example.invalid/token",
+      "tokenBrokerSecret": "<alex-secret>",
+      "features": ["Calendars.ReadWrite", "Mail.Read"],
+      "agents": { "main": ["*"], "shared": ["Calendars.Read", "Mail.Read"] },
+      "toolAgents": { "m365_mail_read": ["main"] },
+      "access": {
+        "calendars": {
+          "personal": { "read": ["*"], "write": [{ "agent": "main", "sender": "owner" }] }
+        }
+      }
+    },
+    "sam": {
+      "tokenBrokerUrl": "https://broker.example.invalid/token/partner",
+      "tokenBrokerSecret": "<sam-secret>",
+      "features": ["Calendars.Read"],
+      "agents": { "shared": ["Calendars.Read"] }
+    }
+  }
+}
+```
+
+- Set `features` explicitly, using [canonical names](TOOLS.md#feature-and-tool-matrix). An empty list disables the account. Unknown features, unknown tool restrictions, legacy fields, mixed auth modes and shared credentials or routes block startup.
+- For each operation the plugin intersects account and agent features after expanding implied reads. `["*"]` includes all present and future enabled account features. Use it alone. It does not bypass the operation’s required scopes, optional opt-ins, host tool policy or resource checks. An omitted agent and `[]` both grant nothing.
+- `toolAgents` restricts a named operation to listed account members. An empty list disables that tool. Other tools follow the feature policy. Review related operations separately, including local store search, attachment access and optional mail readers.
+- Each tool schema shows eligible aliases only. Execution checks permissions again. With one choice, `account` is optional. With multiple choices, name one explicitly. A denied account, sender, path or calendar never triggers a fallback. Results identify the selection, for example `"account": {"alias":"alex","access":"Mail.Read"}`.
+- Configure both broker fields, or set a unique absolute direct state path. Each named account owns its credentials, signature and resource settings. Never reuse a broker route, secret, direct state, local mail store or writable directory. Use separate approval keys, keep the state paths stable through upgrades and reload tools after policy changes.
+- A shared agent can access both accounts for every participant unless a trusted control restricts the operation. Keep per-person consent in host policy, including approval for destructive operations. Caller-supplied agent and sender fields are rejected.
 
 Direct login with the bundled client supports `consumers` only. Other tenants
 require a custom registration and a dedicated `directTokenStatePath`.
@@ -140,7 +167,7 @@ control which account operations are available.
   `allowCalendarDeletion: true` for the assigned account only if it needs
   those operations. The tool requires one Graph event ID, the same ID as
   `confirm_event_id` to check the intended target, and calendar write access
-  when an ACL is configured. Obtain explicit user confirmation before calling
+  on the selected named account. Obtain explicit user confirmation before calling
   the tool. Deleting an organizer's event may notify attendees.
 - To let an account save Outlook attachments locally, set
   `attachmentSaveDirectory` to an existing private absolute directory
@@ -152,20 +179,18 @@ control which account operations are available.
   matching files up to 25 MiB each, 50 MiB total and 20 files per call.
   Check `truncated` and `warnings` for skipped sizes or limits.
 
-Set these options on the plugin config for the default account or in the
-corresponding `accounts.<account-id>` entry for a mapped account.
+Set these options under `accounts.<alias>`.
 
 ## Local file transfers
 
 **Migration for 1.7.1.** Local draft attachments, sent attachments, OneDrive
-uploads and OneDrive downloads start disabled. Existing `localFileRoots` entries
-are ignored. For recurring reports, keep using absolute paths in `attachment`
+uploads and OneDrive downloads start disabled. Remove retired `localFileRoots` entries before loading v3. For recurring reports, keep using absolute paths in `attachment`
 after configuring [mail attachment access](#attaching-published-reports).
 For other files, migrate jobs to host-issued references. Mail without attachments and cloud-only OneDrive tools keep their
 existing feature checks. No new Microsoft scopes or sign-in are needed for the
 local controls. Outlook attachment saving retains its separate setting above.
 
-Set only the needed keys under the default plugin config or the selected
+Set only the needed keys under the selected
 `accounts.<id>` entry. Mapped accounts inherit no transfer permissions.
 Each `localTransfers` root enables one operation. Outbound references also
 need `approvalDirectory`. For example, an account with all four operations uses
@@ -203,12 +228,12 @@ Absolute download roots must still be outside the workspace.
 destination, then runs the packaged helper as the gateway user outside the
 agent environment. Keep the helper, approval directory and gateway shell
 inaccessible to agents. Never pipe model-generated JSON directly to the helper.
-For a send from the default account, run this from the package directory
+For a send from the `alex` account, run this from the package directory
 
 ```sh
 node dist/approve-transfer.js <<'JSON'
 {
-  "account": "default",
+  "account": "accounts.alex",
   "agent": "main",
   "action": "send",
   "root": "/srv/transfers/a/send",
@@ -221,7 +246,7 @@ JSON
 
 Give only the resulting opaque reference to the intended agent. Each reference
 covers one file and its SHA-256 digest, expires after five minutes and can be
-used once. For a mapped account use e.g. `"account": "accounts.partner"`.
+used once. The approval uses `accounts.<alias>` and the tool call uses the bare alias.
 Use forward slashes for relative names. A failed attempt may consume references
 even if delivery fails. Check delivery before retrying with fresh approval.
 Remove unused expired records from the private approval directory.
@@ -252,8 +277,7 @@ Remove unused expired records from the private approval directory.
 
 ## Attaching published reports
 
-For a recurring report, configure `mailAttachmentAccess` on the default account
-or one `accounts.<id>` entry. This grants one named agent standing read access
+For a recurring report, configure `mailAttachmentAccess` inside one `accounts.<id>` entry. This grants one named agent standing read access
 for the listed Outlook actions. No staging, per-file approval or
 `localTransfers` setting is needed. For example, a host that publishes weekly
 PDFs and Markdown snapshots can use this account configuration fragment
@@ -329,7 +353,7 @@ and `family`. The rules come from
 - **`agent`** is an OpenClaw agent id.
 - **`sender`** names an OpenClaw root-config `accessGroups` entry (`type: "message.senders"`), or the special name `"owner"`.
 - **Turns with no sender** (cron, `openclaw agent`, heartbeat) match only grants with no `sender` field.
-- **No `access` block** allows everything, the same as before.
+- **No `access` block** on a named account allows eligible reads on personal and family calendars. Writes need explicit grants. Private family details are masked by default.
 - **Default-deny** applies once `access.calendars` exists. An unlisted calendar, or an op with no grant list, is denied.
 
 ```json
@@ -341,10 +365,18 @@ and `family`. The rules come from
     "entries": {
       "m365": {
         "config": {
-          "access": {
-            "calendars": {
-              "family":   { "read": ["*"], "write": ["*"] },
-              "personal": { "read": [{ "agent": "main" }, { "sender": "trusted" }], "write": [{ "agent": "main" }] }
+          "accounts": {
+            "alex": {
+              "features": ["Calendars.ReadWrite"],
+              "agents": { "main": ["Calendars.ReadWrite"], "family": ["Calendars.Read"] },
+              "tokenBrokerUrl": "https://broker.example.invalid/token/alex",
+              "tokenBrokerSecret": "<alex-secret>",
+              "access": {
+                "calendars": {
+                  "family":   { "read": ["*"], "write": ["*"] },
+                  "personal": { "read": [{ "agent": "main" }, { "sender": "trusted" }], "write": [{ "agent": "main" }] }
+                }
+              }
             }
           }
         }
@@ -367,5 +399,5 @@ How each tool is checked:
 | `m365_calendars_update_event`, `m365_calendars_delete_event` | Always verify the parent via `GET /me/events/{id}/calendar` and require write access to that calendar. With access rules, other calendars require an explicit `other:<name>` grant. Deletion and cancellation also require the safeguards above |
 
 Denials omit the sender, agent and unrelated calendar names. The standalone
-CLI uses one environment-configured account without a host identity. It
-cannot select a mapped agent or supply trusted sender information.
+CLI uses [operator configuration](CLI.md) without a host identity. It cannot
+select an agent or supply trusted sender information.

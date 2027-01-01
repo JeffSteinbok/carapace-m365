@@ -1,3 +1,4 @@
+import { fixture, bindTestCaller } from "./account-fixture.js";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { issueReference } from "../src/local-file.js";
 import { mockHttpsSeq, type MockResponse } from "./mock-https.js";
@@ -15,7 +16,7 @@ afterEach(() => {
 interface ToolDef { (ctx: { workspaceDir: string; agentId?: string }): ToolDef; name: string; parameters: { properties: Record<string, unknown> }; execute: (id: string, params: Record<string, unknown>) => Promise<unknown> }
 function makeApi(pluginConfig: Record<string, unknown> = {}) {
   const tools: Record<string, ToolDef> = {};
-  return { pluginConfig, registerTool(t: unknown) { tools[(t as ToolDef).name] = t as ToolDef; }, tools };
+  return { pluginConfig: fixture(pluginConfig), registerTool(t: unknown) { tools[(t as ToolDef).name] = bindTestCaller(t) as ToolDef; }, tools };
 }
 function resultText(r: unknown) { return JSON.parse((r as { content: Array<{ text: string }> }).content[0].text); }
 
@@ -195,7 +196,7 @@ describe("plugin entry", () => {
     ]);
   });
 
-  it("preserves Outlook defaults while hiding OneDrive tools", async () => {
+  it("registers configured Outlook features while hiding OneDrive tools", async () => {
     const { api } = await loadPlugin();
     expect(Object.keys(api.tools).sort()).toEqual([
       "m365_calendars_create_event",
@@ -219,7 +220,6 @@ describe("plugin entry", () => {
       "m365_mail_save_reply_all_draft",
       "m365_mail_save_reply_draft",
       "m365_mail_search",
-      "m365_mail_search_store",
       "m365_mail_send",
       "m365_tasks_complete",
       "m365_tasks_create",
@@ -265,7 +265,7 @@ describe("plugin entry", () => {
     ]);
   });
 
-  it("uses M365_FEATURES and rejects unknown feature names", async () => {
+  it("respects fixture features and rejects unknown feature names", async () => {
     process.env.M365_FEATURES = "Tasks.Read";
     const { api } = await loadPlugin();
     expect(Object.keys(api.tools).sort()).toEqual([
@@ -273,7 +273,7 @@ describe("plugin entry", () => {
       "m365_tasks_list_task_lists",
     ]);
     await expect(loadPlugin({ features: ["unknown"] })).rejects.toThrow(
-      "Unknown Microsoft 365 feature(s): unknown",
+      /Unknown feature/,
     );
   });
 });
@@ -415,7 +415,7 @@ describe("m365_mail_search", () => {
     expect(options.get("$top")).toBe("3");
     expect(options.has("$orderby")).toBe(false);
     expect(options.has("$filter")).toBe(false);
-    expect(result).toEqual({ messages: [], count: 0, truncated: false });
+    expect(result).toMatchObject({ messages: [], count: 0, truncated: false });
   });
 
   it.each([
@@ -515,7 +515,7 @@ describe("m365_mail_read", () => {
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ error }), status]);
     const { api } = await loadPlugin();
     const result = resultText(await api.tools.m365_mail_read.execute("id", { message_id: "truncated-id" }));
-    expect(Object.keys(result)).toEqual(["error"]);
+    expect(Object.keys(result).sort()).toEqual(["account", "error"]);
     expect(result.error).toContain(`HTTP ${status}`);
     expect(result.error).toContain(code);
     expect(result.error).not.toMatch(/private|truncated-id|secret/);
@@ -612,12 +612,13 @@ describe("m365_mail_send", () => {
     try {
       const to = "reader@example.invalid";
       const ref = await issueReference({
-        agent: host.agentId, account: "default", action, root, approvalDirectory,
+        agent: host.agentId, account: "accounts.primary", action, root, approvalDirectory,
         file: "attachment.txt", destination: { to: [to], cc: [] },
       });
       const params = { to, subject: "Attachment", body: "See attached.", attachment: [ref] };
       const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "draft-id" }), 200]);
-      const disabled = (await loadPlugin({ localFileRoots: [root] })).api.tools[name];
+      await expect(loadPlugin({ localFileRoots: [root] })).rejects.toThrow(/localFileRoots/);
+      const disabled = (await loadPlugin()).api.tools[name];
       expect(resultText(await disabled(host).execute("id", params)).error).toContain("disabled");
       const { api } = await loadPlugin({
         localTransfers: { [action + "Root"]: root, approvalDirectory },
@@ -661,7 +662,7 @@ describe("m365_mail_send", () => {
         const to = "reader@example.invalid";
         const approve = async (action: "send" | "draft", root: string) => {
           writeFileSync(resolve(root, "memo.txt"), action);
-          return issueReference({ agent: host.agentId, account: "default", action, root, approvalDirectory,
+          return issueReference({ agent: host.agentId, account: "accounts.primary", action, root, approvalDirectory,
             file: "memo.txt", destination: { to: [to], cc: [] } });
         };
         const send = await approve("send", sendRoot);
@@ -729,13 +730,13 @@ describe("account mail signatures", () => {
   const message = { to: "reader@example.invalid", subject: "Test", body: "Hi" };
   const reply = { body: "Hi", message_id: "original" };
   const mapped = (agent: string) => ({
-    agents: [agent], tokenBrokerUrl: "https://" + agent + ".example.test/token", tokenBrokerSecret: agent + "-secret",
+    agents: { [agent]: ["*"] }, tokenBrokerUrl: "https://" + agent + ".example.test/token", tokenBrokerSecret: agent + "-secret",
     features: ["Mail.ReadWrite"],
   });
 
   it("uses only the assigned account's signature and rejects tool-supplied paths and configuration", async () => {
     const { api } = await loadPlugin({
-      defaultAgents: ["owner"], mailSignature: { text: "Owner" },
+      agents: { owner: ["*"] }, mailSignature: { text: "Owner" },
       accounts: { work: { ...mapped("work"), mailSignature: { text: "Work" } }, other: mapped("other") },
     });
     const spy = mockHttpsSeq([TOKEN, 200], ["{}", 201], [TOKEN, 200], ["{}", 201], [TOKEN, 200], ["{}", 201]);
@@ -790,6 +791,10 @@ describe("account mail signatures", () => {
       [{ html: "<img src='cid:logo'>" }, {}],
       [{ text: "Sam" }, { signature: { file: "/private/file" } }],
     ] as const) {
+      if ("text" in mailSignature && "file" in mailSignature) {
+        await expect(loadPlugin({ mailSignature })).rejects.toThrow(/mailSignature/);
+        continue;
+      }
       const { api } = await loadPlugin({ mailSignature });
       const data = resultText(await api.tools.m365_mail_reply.execute("id", { ...reply, ...options }));
       expect(data.error).toMatch(/signature/i);
@@ -805,7 +810,7 @@ describe("account mail signatures", () => {
       writeFileSync(file, "Hidden", { mode: 0o600 });
       const spy = mockHttpsSeq();
       const { api } = await loadPlugin({
-        defaultAgents: ["owner"], attachmentSaveDirectory: dir,
+        agents: { owner: ["*"] }, attachmentSaveDirectory: dir,
         accounts: { work: { ...mapped("work"), mailSignature: { file } } },
       });
       const result = resultText(await api.tools.m365_mail_save_draft({ agentId: "work", workspaceDir: scratch })
@@ -1192,7 +1197,7 @@ describe("m365_calendars_query_events", () => {
     ];
     mockHttpsSeq([TOKEN, 200], [JSON.stringify({ value: [DEFAULT_CALENDAR, { name: "Your Family", id: "family-id" }] }), 200],
       [JSON.stringify({ value: rows }), 200]);
-    const data = await queryEvents(resolveConfig({ maskPrivateFamilyEvents: true }), {
+    const data = await queryEvents(resolveConfig({ ...fixture({}).accounts.primary, maskPrivateFamilyEvents: true }), {
       calendar: "family", after: "2026-05-03", before: "2026-05-03",
     }) as { events: Array<Record<string, unknown>> };
     expect(data.events.slice(0, 2)).toEqual(Array.from({length:2}, () => ({

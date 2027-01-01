@@ -27,6 +27,7 @@ import { calendarEventPath, continuationPath, GRAPH_BASE } from "./graph-url.js"
 // ---------------------------------------------------------------------------
 
 export interface OutlookCalendarConfig {
+  accountId?: string;
   clientId: string;
   clientSecret: string;
   refreshToken: string;
@@ -140,7 +141,7 @@ export function tokenManagerKey(config: OutlookCalendarConfig): string {
         tenant: config.tenant,
         directTokenStatePath: config.directTokenStatePath,
       };
-  const digest = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  const digest = createHash("sha256").update(JSON.stringify([config.accountId, identity])).digest("hex");
   return `${mode}:${digest}`;
 }
 

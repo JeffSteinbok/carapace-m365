@@ -1,3 +1,4 @@
+import { fixture } from "./account-fixture.js";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEntry } from "../src/index.js";
@@ -16,7 +17,7 @@ const config = {
   tokenBrokerUrl: "http://127.0.0.1:18790/token", tokenBrokerSecret: "default-secret",
 };
 const mapped = {
-  agents: ["other"], features: ["MailboxSettings.Read"], inboxRuleAccess: { ...access, agent: "other" },
+  agents: { "other": ["*"] }, features: ["MailboxSettings.Read"], inboxRuleAccess: { ...access, agent: "other" },
   tokenBrokerUrl: "http://127.0.0.1:18790/token/partner", tokenBrokerSecret: "other-secret",
 };
 const rule = {
@@ -35,13 +36,14 @@ function reply(value: unknown, status = 200) {
 function setup(pluginConfig: Record<string, unknown> = config) {
   const tools: Record<string, any> = {};
   createEntry().register({
-    pluginConfig,
+    pluginConfig: fixture(pluginConfig, ["main"]),
     registerTool(tool, options) { tools[options!.name!] = tool; },
   });
   return {
     tools,
     async call(op: string, args: unknown = {}, host: object = context) {
-      const tool = tools["m365_mailbox_rules_" + op](host);
+      const tool = tools["m365_mailbox_rules_" + op]?.(host);
+      if (!tool) return { error: "Unavailable" };
       return (await tool.execute("call", args)).details;
     },
   };
@@ -65,7 +67,7 @@ afterEach(() => {
 
 describe("Inbox rule access", () => {
   it("does not imply mail access or expose writes to a reader", () => {
-    expect(Object.keys(setup({ features: ["MailboxSettings.Read"] }).tools).sort())
+    expect(Object.keys(setup({ ...config, features: ["MailboxSettings.Read"] }).tools).sort())
       .toEqual(["m365_mailbox_rules_get", "m365_mailbox_rules_list"]);
     expect(Object.keys(setup().tools)).toHaveLength(7);
   });
@@ -78,13 +80,12 @@ describe("Inbox rule access", () => {
     }
     expect(await setup({ features: config.features }).call("list")).toHaveProperty("error");
     expect(await call("list", { agentId: "main", senderIsOwner: true })).toHaveProperty("error");
-    const ambiguous = setup({ ...config, accounts: { other: mapped }, defaultAgents: ["other"] });
-    expect(ambiguous.tools.m365_mailbox_rules_list({ ...context, agentId: "other" })).toBeNull();
+    expect(Object.keys(setup({ features: config.features }).tools)).toEqual([]);
     expect(handlers.getGraphAccessToken).not.toHaveBeenCalled();
   });
 
   it("enforces the selected account after union registration without sharing credentials", async () => {
-    const { call, tools } = setup({ ...config, accounts: { other: mapped }, defaultAgents: ["main"] });
+    const { call, tools } = setup({ ...config, accounts: { other: mapped }, agents: { main: ["*"] } });
     const other = { ...context, agentId: "other" };
     expect(tools.m365_mailbox_rules_enable(other)).toBeNull();
     expect(await call("get", { ...target, account: "other" })).toHaveProperty("error");
@@ -100,12 +101,12 @@ describe("Inbox rule access", () => {
   it("rejects shared broker credentials, missing mapped features and missing account access", async () => {
     for (const other of [{ ...mapped, tokenBrokerSecret: config.tokenBrokerSecret },
       { ...mapped, features: undefined }, { ...mapped, inboxRuleAccess: undefined }, mapped]) {
-      const sibling = { ...mapped, agents: ["third"], tokenBrokerUrl: mapped.tokenBrokerUrl + "/third",
+      const sibling = { ...mapped, agents: { "third": ["*"] }, tokenBrokerUrl: mapped.tokenBrokerUrl + "/third",
         tokenBrokerSecret: other === mapped ? mapped.tokenBrokerSecret : "third-secret" };
-      const { call, tools } = setup({ ...config, accounts: { other, sibling }, defaultAgents: ["main"] });
-      const host = { ...context, agentId: "other" };
-      if (!other.inboxRuleAccess) expect(await call("list", {}, host)).toHaveProperty("error");
-      else expect(tools.m365_mailbox_rules_list(host)).toBeNull();
+      const load = () => setup({ ...config, accounts: { other, sibling } });
+      if (!other.inboxRuleAccess) {
+        expect(load().tools.m365_mailbox_rules_list({ ...context, agentId: "other" })).toBeNull();
+      } else expect(load).toThrow(/accounts/);
     }
     expect(handlers.getGraphAccessToken).not.toHaveBeenCalled();
   });
@@ -259,7 +260,7 @@ describe("owner confirmation", () => {
     expect((await call("delete", { rule_id: "other", confirmation })).error).toMatch(/mismatched/);
     reply(rule);
     reply(null, 204);
-    expect(await call("delete", { ...target, confirmation })).toEqual({ success: true });
+    expect(await call("delete", { ...target, confirmation })).toMatchObject({ success: true });
     reply(rule);
     expect((await call("delete", { ...target, confirmation })).error).toMatch(/used/);
     expect(graph.mock.calls.filter(([, init]) => init!.method === "DELETE")).toHaveLength(1);

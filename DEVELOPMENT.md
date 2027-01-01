@@ -4,13 +4,15 @@
 
 ```powershell
 npm install
-npm test
 npm run build
+npm test
 ```
 
 `npm test` covers the plugin, shared token manager, OneDrive tools, and token
 broker. `npm run build` builds the shared auth package, plugin/CLI/adapter, and
-standalone webhook service.
+standalone webhook service. The generated CLI uses the private operator
+entry while the adapter uses the host entry. Build before testing to exercise
+the latest CLI and [offline migration examples](docs/MIGRATION.md).
 
 ### Deploying a local build to OpenClaw
 
@@ -29,8 +31,7 @@ package's production `dependencies`. What goes in the pack is controlled by
 `"files"` in `package.json`; the deploy script lists the packed files and
 refuses to deploy if `src/`, `tests/` or `node_modules/` end up in it.
 
-The pack contains only the plugin (`dist/` with the shared auth package
-bundled in). The token broker/webhook service (`services/m365-webhook`) and
+The pack includes the plugin, bundled auth, generated CLI, migration validator and documentation. The token broker/webhook service (`services/m365-webhook`) and
 `npm run login` are separate and keep running from this checkout; the
 plugin reaches the broker over HTTP via `tokenBrokerUrl`.
 

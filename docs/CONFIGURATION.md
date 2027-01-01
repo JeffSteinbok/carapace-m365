@@ -11,12 +11,36 @@
 | `tokenBrokerUrl` | `M365_TOKEN_BROKER_URL` | Broker `/token` URL |
 | `tokenBrokerSecret` | `M365_TOKEN_BROKER_SECRET` | Broker bearer secret |
 | `features` | `M365_FEATURES`, then `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Enabled tool capabilities; use the same list in the broker |
+| `optionalTools` | `M365_OPTIONAL_TOOLS` (CLI) | Individual [additional tools](#optional-tools), all off by default |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
 | `mailSignature` | `M365_MAIL_SIGNATURE` (CLI JSON) | Optional [account signature](#mail-signatures) |
 | `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
 | `localTransfers` | Off | [Per-account local file permissions](#local-file-transfers) |
 | `access` | — | Optional per-calendar read/write access control (see below) |
+
+## Optional tools
+
+List each [optional tool](TOOLS.md#optional-mail-contacts-and-to-do-tools)
+by its full underscore name on the default account or inside the relevant
+`accounts.<id>`. Omitted lists enable none. Mapped accounts inherit no
+opt-ins. For example, a read-only account could use this fragment.
+
+```json
+{
+  "features": ["Contacts.Read", "Mail.Read"],
+  "optionalTools": ["m365_contacts_search", "m365_mail_thread"]
+}
+```
+
+For the standalone CLI set `M365_FEATURES=Contacts.Read,Mail.Read` and
+`M365_OPTIONAL_TOOLS=m365_contacts_search,m365_mail_thread` in that
+account's environment. Run `carapace-m365 m365-contacts-search --query Sam --json`
+to search. Each account still needs matching features on its broker and
+complete delegated grants. To add `Contacts.Read`, update the app registration
+and follow [owner consent and rotation](../README.md#rotate-an-existing-mailbox)
+with all required features. Tool names belong only in the plugin or CLI.
+Removing a name disables that tool without revoking the underlying permissions.
 
 ## Mail signatures
 

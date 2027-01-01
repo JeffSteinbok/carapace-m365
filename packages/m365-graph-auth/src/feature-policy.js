@@ -1,4 +1,8 @@
 const FEATURE_POLICY = /** @type {const} */ ({
+  "Contacts.Read": {
+    scopes: ["Contacts.Read"],
+    implies: [],
+  },
   "Mail.Read": {
     scopes: ["Mail.Read"],
     implies: [],

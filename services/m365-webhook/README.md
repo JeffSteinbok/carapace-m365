@@ -59,9 +59,18 @@ Use long independently generated values for `M365_TOKEN_BROKER_SECRET` and
 `M365_WEBHOOK_CLIENT_STATE`. Neither is logged.
 
 Set `M365_FEATURES` to the exact same normalized feature list used by the
-plugin. Supported values are `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`,
+plugin. Supported values are `Contacts.Read`, `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`,
 `Calendars.Read`, `Calendars.ReadWrite`, `Tasks.Read`, `Tasks.ReadWrite`,
 `Files.Read`, `Files.ReadWrite`, `MailboxSettings.Read` and `MailboxSettings.ReadWrite`.
+Contact access is off by default. Add delegated `Contacts.Read` and obtain
+owner consent on the intended account before enabling contact search.
+The plugin's [optionalTools](../../docs/CONFIGURATION.md#optional-tools) list
+is local to the plugin. Never send tool names as broker scopes. Linked tasks
+request `Mail.Read` and `Tasks.ReadWrite` together. Draft submission requests
+`Mail.Read` and `Mail.Send` together. Both scopes must be allowed by the same
+broker account. Protect its secret since a bearer can request allowed scopes
+directly, outside plugin tool and confirmation checks.
+
 Write features imply their matching read
 feature. `Mail.Send` is independent. OneDrive and mailbox settings scopes are denied
 unless explicitly enabled. The latter cover more than Inbox rules. Keep

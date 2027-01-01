@@ -117,10 +117,21 @@ function inspect(raw: unknown, expectedId?: string) {
   return rule;
 }
 
+function summary(rule: ReturnType<typeof inspect>) {
+  // Describe only recognized fields. Values (including addresses and
+  // untrusted rule text) remain in the structured representation.
+  const labels = (fields: Data) => Object.keys(fields).map(key => key
+    .replace(/Contains$/, "Text").replace(/[A-Z]/g, letter => " " + letter.toLowerCase())).join(", ");
+  const when = labels(rule.conditions) || "all messages";
+  const except = labels(rule.exceptions);
+  const state = rule.isEnabled ? "Enabled" : "Disabled";
+  return `${state}. Checks ${when}${except ? ", except " + except : ""}. Actions include ${labels(rule.actions)}.`;
+}
+
 function readView(raw: unknown) {
   try {
     const rule = inspect(raw);
-    return { ...rule, restrictedActions: !Value.Check(actions, rule.actions) };
+    return { ...rule, summary: summary(rule), restrictedActions: !Value.Check(actions, rule.actions) };
   } catch {
     if (!object(raw)) return { warning: "Malformed Inbox rule" };
     const { id, displayName, sequence, isEnabled, isReadOnly, hasError, actions, conditions, exceptions } = raw;
@@ -173,7 +184,7 @@ async function listRules(token: string) {
     }
     if (!Object.hasOwn(page, "@odata.nextLink")) {
       const order = (item: typeof rules[number]) => typeof item.sequence === "number" ? item.sequence : Infinity;
-      return { rules: rules.sort((a, b) => order(a) - order(b)) };
+      return { truncated: false, rules: rules.sort((a, b) => order(a) - order(b)) };
     }
     path = ruleContinuationPath(page["@odata.nextLink"]);
   }

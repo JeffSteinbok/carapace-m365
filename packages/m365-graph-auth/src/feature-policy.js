@@ -249,3 +249,24 @@ export function getDisallowedGraphScopes(requestedScopes, features) {
     (scope) => !allowed.has(scope.toLowerCase()),
   );
 }
+
+export const PERSONAL_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
+
+/** @param {string} tenant @param {string} clientId */
+export function checkMicrosoftApp(tenant, clientId) {
+  if (!/^[a-z0-9][a-z0-9.-]*$/i.test(tenant) || !clientId?.trim()) {
+    throw new Error("Specify a Microsoft tenant and app client ID");
+  }
+  if (tenant.toLowerCase() !== "consumers" && clientId.toLowerCase() === PERSONAL_CLIENT_ID) {
+    throw new Error("Use your own Microsoft app client ID for a work or mixed tenant");
+  }
+}
+
+/** Check every requested name, including implied reads. Never infer local features from a token.
+ * @param {unknown} scope @param {readonly string[]} requested */
+export function hasGraphGrants(scope, requested) {
+  if (typeof scope !== "string") return false;
+  const grants = new Set(scope.toLowerCase().split(/\s+/).map(name =>
+    name.replace(/^https:\/\/graph\.microsoft\.com\//, "")));
+  return requested.every(name => grants.has(name.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "")));
+}

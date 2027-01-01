@@ -3,7 +3,10 @@
 The current published client ID remains available, and the repository/app can be
 renamed later without changing the plugin identity. Use your own Microsoft Entra app
 registration when you need work/school accounts, a consent screen you control,
-or a confidential-client deployment.
+or a confidential-client deployment. The bundled app accepts only `consumers`.
+For work, use the same custom app and tenant for login and refresh. A
+[multi-account broker](../services/m365-webhook/README.md#account-apps)
+can use a different registration and state file for each account.
 
 ## Public PKCE or confidential client
 
@@ -77,23 +80,26 @@ configured.
 
 ## Public-client login examples
 
+Choose one example and a new private output file for each sign-in. Login
+refuses to save a partial grant, including a missing implied read scope.
+
 ```powershell
 $env:M365_CLIENT_ID = "your-client-id"
 
 # Mail only
-npm run login -- --tenant common --features Mail.ReadWrite,Mail.Send
+npm run login -- --tenant common --token-file "$HOME/m365-new.private" --features Mail.ReadWrite,Mail.Send
 
 # Calendar read-only
-npm run login -- --tenant common --features Calendars.Read
+npm run login -- --tenant common --token-file "$HOME/m365-new.private" --features Calendars.Read
 
 # OneDrive read-only
-npm run login -- --tenant common --features Files.Read
+npm run login -- --tenant common --token-file "$HOME/m365-new.private" --features Files.Read
 
 # Full OneDrive
-npm run login -- --tenant common --features Files.ReadWrite
+npm run login -- --tenant common --token-file "$HOME/m365-new.private" --features Files.ReadWrite
 
 # Existing Outlook features plus OneDrive
-npm run login -- --tenant common --features Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite,Files.ReadWrite
+npm run login -- --tenant common --token-file "$HOME/m365-new.private" --features Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite,Files.ReadWrite
 ```
 
 For personal-account-only apps, omit `--tenant common` or use

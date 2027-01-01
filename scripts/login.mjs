@@ -7,6 +7,9 @@ import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import {
+  checkMicrosoftApp,
+  hasGraphGrants,
+  PERSONAL_CLIENT_ID as DEFAULT_CLIENT_ID,
   DEFAULT_M365_FEATURES,
   M365_FEATURES,
   deriveAllowedGraphScopes,
@@ -14,8 +17,6 @@ import {
   normalizeGraphScopeNames,
   parseM365Features,
 } from "../packages/m365-graph-auth/src/feature-policy.js";
-
-const DEFAULT_CLIENT_ID = "0c3df71b-4dc2-49a7-b6e7-e5c3c48bf501";
 
 function arg(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
@@ -91,6 +92,12 @@ const tenant = arg(
   "tenant",
   process.env.M365_TENANT || "consumers",
 );
+try {
+  checkMicrosoftApp(tenant, clientId);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 const port = Number(arg("port", "53682"));
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error("Error: --port must be an integer between 1 and 65535.");
@@ -221,7 +228,9 @@ async function postOAuth(url, parameters) {
     body: new URLSearchParams(parameters),
     signal: AbortSignal.timeout(30_000),
   });
-  return response.json();
+  const result = await response.json();
+  if (!response.ok && !result.error) throw new Error("Device sign-in failed");
+  return result;
 }
 
 async function deviceLogin() {
@@ -239,7 +248,7 @@ async function deviceLogin() {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: device.device_code,
     });
-    if (tokens.refresh_token) return tokens;
+    if (!tokens.error && tokens.refresh_token) return tokens;
     if (tokens.error === "authorization_pending") continue;
     if (tokens.error === "slow_down") {
       interval += 5;
@@ -256,13 +265,9 @@ async function saveToken(tokens) {
     console.log("Inbox verified and files updated. Restart the webhook service to renew subscriptions.");
     return;
   }
-  // Rotation verifies the whole grant separately. Never seed a new rules
-  // account with a partial grant that can break existing features.
-  if (inferred.features.some(feature => feature === "MailboxSettings.Read" || feature === "MailboxSettings.ReadWrite")) {
-    const granted = new Set(tokens.scope?.toLowerCase().split(/\s+/));
-    if (delegatedScopes.some(scope => !granted.has(scope.toLowerCase()))) {
-      throw new Error("Microsoft did not grant all requested scopes");
-    }
+  if (!hasGraphGrants(tokens.scope, delegatedScopes) || typeof tokens.refresh_token !== "string" ||
+      !tokens.refresh_token.trim() || tokens.error) {
+    throw new Error("Microsoft did not grant all requested scopes");
   }
   const token = tokens.refresh_token;
   writeFileSync(tokenFile, token + "\n", { mode: 0o600, flag: "wx" });

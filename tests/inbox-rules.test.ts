@@ -79,14 +79,14 @@ describe("Inbox rule access", () => {
     expect(await setup({ features: config.features }).call("list")).toHaveProperty("error");
     expect(await call("list", { agentId: "main", senderIsOwner: true })).toHaveProperty("error");
     const ambiguous = setup({ ...config, accounts: { other: mapped }, defaultAgents: ["other"] });
-    expect(await ambiguous.call("list", {}, { ...context, agentId: "other" })).toHaveProperty("error");
+    expect(ambiguous.tools.m365_mailbox_rules_list({ ...context, agentId: "other" })).toBeNull();
     expect(handlers.getGraphAccessToken).not.toHaveBeenCalled();
   });
 
   it("enforces the selected account after union registration without sharing credentials", async () => {
-    const { call } = setup({ ...config, accounts: { other: mapped }, defaultAgents: ["main"] });
+    const { call, tools } = setup({ ...config, accounts: { other: mapped }, defaultAgents: ["main"] });
     const other = { ...context, agentId: "other" };
-    expect(await call("enable", target, other)).toHaveProperty("error");
+    expect(tools.m365_mailbox_rules_enable(other)).toBeNull();
     expect(await call("get", { ...target, account: "other" })).toHaveProperty("error");
     expect(handlers.getGraphAccessToken).not.toHaveBeenCalled();
     reply(rule);
@@ -102,8 +102,10 @@ describe("Inbox rule access", () => {
       { ...mapped, features: undefined }, { ...mapped, inboxRuleAccess: undefined }, mapped]) {
       const sibling = { ...mapped, agents: ["third"], tokenBrokerUrl: mapped.tokenBrokerUrl + "/third",
         tokenBrokerSecret: other === mapped ? mapped.tokenBrokerSecret : "third-secret" };
-      const { call } = setup({ ...config, accounts: { other, sibling }, defaultAgents: ["main"] });
-      expect(await call("list", {}, { ...context, agentId: "other" })).toHaveProperty("error");
+      const { call, tools } = setup({ ...config, accounts: { other, sibling }, defaultAgents: ["main"] });
+      const host = { ...context, agentId: "other" };
+      if (!other.inboxRuleAccess) expect(await call("list", {}, host)).toHaveProperty("error");
+      else expect(tools.m365_mailbox_rules_list(host)).toBeNull();
     }
     expect(handlers.getGraphAccessToken).not.toHaveBeenCalled();
   });
@@ -127,6 +129,8 @@ describe("Inbox rule operations", () => {
     const result = await setup().call("list");
     expect(graph.mock.calls.map(([url]) => url)).toEqual([endpoint, next]);
     expect(result.rules.map((r: any) => r.id)).toEqual(["earlier", rule.id, "broken"]);
+    expect(result.truncated).toBe(false);
+    expect(result.rules[1].summary).toBe("Disabled. Checks subject text. Actions include mark as read.");
     expect(result.rules[2].warning).toMatch(/malformed/);
   });
 

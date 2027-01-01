@@ -97,7 +97,11 @@ for each login. Keep it private and outside version control. For browser
 sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
 The default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`.
-OneDrive and Outlook Inbox rules are separate opt-ins.
+OneDrive and Outlook Inbox rules are separate opt-ins. Login checks that
+Microsoft granted every requested delegated scope before saving anything.
+Use the bundled public client only with `consumers`. Work and mixed tenants
+require your own app. Give each direct-mode work profile a separate
+`M365_DIRECT_TOKEN_STATE_PATH` outside the default personal state file.
 
 ```powershell
 npm run login -- --client-id YOUR_CLIENT_ID --tenant consumers --token-file "$HOME/m365-refresh-token.private"
@@ -460,6 +464,8 @@ Set `M365_ACCOUNTS_PATH` for the webhook service to a JSON file with an
 `rulesPath`, `pipelineWorkspace`, `logPath`, `features`,
 `brokerSecretEnv`, `clientStateEnv` and `notify: { channel, target }`.
 An optional `mailStorePath` enables an account-specific SQLite store.
+For different personal and work registrations, set the [app configuration
+on each broker account](services/m365-webhook/README.md#account-apps).
 Use distinct paths, secrets and client states. The file references credentials
 by environment variable name. Keep refresh tokens in the individual state files.
 
@@ -472,7 +478,9 @@ state. Unknown or stale subscriptions are ignored without replaying the batch. E
 In plugin config, use `accounts.<account-id>` with `agents`,
 `tokenBrokerUrl`, `tokenBrokerSecret`, `features` and optional calendar
 names and access rules. OpenClaw's agent context selects the account. Mapped
-agents use that broker exclusively. Use `defaultAgents` to explicitly assign agents to the default account. The plugin refuses unassigned agents when account assignments are configured.
+agents use that broker exclusively. Use `defaultAgents` to explicitly assign agents to the default account. Unassigned or multiply assigned agents cannot use these tools.
+To show a safe account label and each tool's required feature, configure
+[`accountAlias`](docs/CONFIGURATION.md#account-routing) on the relevant account.
 The local mail store and meeting invitation tools are unavailable to mapped agents.
 
 For remote sign-in, use `npm run login -- --device-code --token-file <new-private-path>`

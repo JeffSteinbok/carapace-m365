@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  checkMicrosoftApp,
   parseM365Features,
   type M365Feature,
 } from "@carapace/m365-graph-auth";
@@ -96,6 +97,7 @@ export function loadServiceConfig(): { accounts: ServiceConfig[] } {
   }
   const { accounts } = parsed as {
     accounts: Record<string, {
+      app?: { clientId: string; tenant: string; clientSecretEnv?: string };
       statePath: string;
       rulesPath: string;
       pipelineWorkspace: string;
@@ -131,6 +133,9 @@ export function loadServiceConfig(): { accounts: ServiceConfig[] } {
   if (!entries.length) throw new Error("At least one Microsoft 365 account is required");
   return { accounts: entries.map(([accountId, entry]) => {
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(accountId)) throw new Error("Invalid account ID");
+    if (entry.legacyTokenPath !== undefined && typeof entry.legacyTokenPath !== "boolean") {
+      throw new Error("Invalid legacy token route flag");
+    }
     if (entry.legacyTokenPath && legacy) throw new Error("Multiple legacy token routes");
     legacy ||= entry.legacyTokenPath === true;
     const tokenBrokerSecret = required(env(entry.brokerSecretEnv), "account broker secret");
@@ -139,7 +144,13 @@ export function loadServiceConfig(): { accounts: ServiceConfig[] } {
       if (secrets.has(secret)) throw new Error("Shared Microsoft 365 account credential");
       secrets.add(secret);
     }
-    if (entry.features === undefined) throw new Error("Account features must be specified");
+    if (entry.app !== undefined) {
+      if (!entry.app || !entry.app.tenant?.trim() || !entry.app.clientId?.trim() ||
+          Object.keys(entry.app).some(key => !["tenant", "clientId", "clientSecretEnv"].includes(key))) {
+        throw new Error("Specify the account app tenant and clientId, with optional clientSecretEnv");
+      }
+    }
+    if (entry.features == null) throw new Error("Account features must be specified");
     if (!Array.isArray(entry.allowedAgents) ||
         entry.allowedAgents.some((agent) => typeof agent !== "string" || !/^[a-z0-9_-]+$/.test(agent))) {
       throw new Error("Invalid account agent allowlist");
@@ -155,6 +166,12 @@ export function loadServiceConfig(): { accounts: ServiceConfig[] } {
     };
     return baseConfig({
       accountId,
+      ...(entry.app && {
+        clientId: entry.app.clientId.trim(),
+        tenant: entry.app.tenant.trim(),
+        clientSecret: entry.app.clientSecretEnv === undefined ? undefined
+          : required(env(entry.app.clientSecretEnv), "account app client secret"),
+      }),
       legacyTokenPath: entry.legacyTokenPath,
       allowedAgents: entry.allowedAgents,
       logger,
@@ -185,6 +202,9 @@ function baseConfig(account?: Partial<ServiceConfig>): ServiceConfig {
     throw new Error(`Invalid webhook port: ${portValue}`);
   }
 
+  const clientId = account?.clientId ?? required(env("M365_CLIENT_ID"), "M365_CLIENT_ID");
+  const tenant = account?.tenant ?? (env("M365_TENANT") || "consumers");
+  checkMicrosoftApp(tenant, clientId);
   return {
     bind: env("M365_TOKEN_BROKER_BIND") || "127.0.0.1",
     port,
@@ -212,12 +232,9 @@ function baseConfig(account?: Partial<ServiceConfig>): ServiceConfig {
     runtimeConfigPath,
     pipelineWorkspace: env("M365_PIPELINE_WORKSPACE")
       || join(home, ".openclaw/services/mail-runtime"),
-    clientId: required(
-      env("M365_CLIENT_ID"),
-      "M365_CLIENT_ID",
-    ),
+    clientId,
     clientSecret: env("M365_CLIENT_SECRET") || undefined,
-    tenant: env("M365_TENANT") || "consumers",
+    tenant,
     features: parseM365Features(
       env("M365_FEATURES") || undefined,
     ),

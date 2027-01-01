@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Filter tools for the assigned Microsoft 365 account, reject ambiguous
+  routes and support optional public account labels. Configure separate
+  personal and work apps in the broker. Login checks all requested grants.
+- Report truncated lists and searches, support multiple OneDrive pages per
+  CLI call and summarize Inbox rules. Reject account and sender overrides
+  before contacting Microsoft.
+
 - Add optional [per-account signatures](docs/CONFIGURATION.md#mail-signatures)
   for new messages, replies and drafts. Use inline text, HTML or a private
   file and override or skip the signature on individual messages (#72).

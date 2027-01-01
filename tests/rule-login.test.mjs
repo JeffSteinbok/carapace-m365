@@ -51,3 +51,29 @@ it.each([
     expect(existsSync(output)).toBe(false);
   }
 });
+
+it.each(["Mail.ReadWrite", "", undefined, "Mail.ReadWrite Mail.Read"])(
+  "requires a complete work grant even without mailbox rules (%s)", async scope => {
+    vi.resetModules();
+    dir = mkdtempSync(join(tmpdir(), "work-login-"));
+    const output = join(dir, "mock-token");
+    process.argv = ["node", "login.mjs", "--device-code", "--client-id", "work-app", "--tenant", "organizations",
+      "--token-file", output, "--features", "Mail.ReadWrite"];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        device_code: "code", user_code: "user", verification_uri: "https://example.org", expires_in: 60,
+      }))
+      .mockResolvedValueOnce(Response.json({ refresh_token: "test-only", scope }));
+    vi.stubGlobal("fetch", request);
+    await import("../scripts/login.mjs");
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      "https://login.microsoftonline.com/organizations/oauth2/v2.0/devicecode",
+      "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    ]);
+    expect(request.mock.calls[0][1].body.get("scope")).toBe("Mail.ReadWrite Mail.Read offline_access openid");
+    expect(request.mock.calls[1][1].body.get("client_id")).toBe("work-app");
+    expect(existsSync(output)).toBe(scope === "Mail.ReadWrite Mail.Read");
+  },
+);

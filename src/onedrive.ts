@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { prepareLocalDownload, readApprovedFiles } from "./local-file.js";
 import {
   getGraphAccessToken, invalidateGraphToken,
@@ -244,70 +244,76 @@ function assertWritesAllowed(config: OutlookConfig): void {
   }
 }
 
-// Authenticated, process-local cursors cannot be changed into arbitrary Graph routes.
-const cursorKey = randomBytes(32);
-function cursorMac(payload: string, scope: string): Buffer {
-  return createHmac("sha256", cursorKey).update(scope).update("\0").update(payload).digest();
-}
-function encodeCursor(next: string, scope: string): string {
-  const payload = Buffer.from(JSON.stringify({ next, expires: Date.now() + 3600_000 })).toString("base64url");
-  return `${payload}.${cursorMac(payload, scope).toString("base64url")}`;
-}
-function decodeCursor(cursor: string, scope: string): string {
-  if (cursor.length > 32768) throw new Error("Invalid OneDrive cursor");
-  const [payload, signature, extra] = cursor.split(".");
-  const actual = Buffer.from(signature ?? "", "base64url");
-  const expected = cursorMac(payload ?? "", scope);
-  if (!payload || extra || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
-    throw new Error("Invalid OneDrive cursor; restart enumeration");
-  }
-  const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { next: string; expires: number };
-  if (data.expires < Date.now()) throw new Error("Expired OneDrive cursor");
-  return data.next;
-}
-async function page(config: OutlookConfig, token: string, initial: string, cursor?: string): Promise<unknown> {
-  const scope = JSON.stringify([config, initial]);
-  const path = cursor ? continuationPath(decodeCursor(cursor, scope), initial, "Unsafe OneDrive continuation URL") : initial;
-  const data = await graphJson<{ value?: DriveItem[]; "@odata.nextLink"?: string }>("GET", path, token);
-  const items: Record<string, unknown>[] = [];
-  const protectedMode = deniedPaths(config).length > 0;
-  for (const candidate of data.value ?? []) {
-    if (!protectedMode) { items.push(formatItem(candidate)); continue; }
-    try {
-      if (!candidate.id || candidate.remoteItem) continue;
-      const item = await checkedItem(config, token, { item_id: candidate.id });
-      items.push(formatItem(item));
-    } catch { /* Excluded or unverifiable entries never escape in results. */ }
-  }
-  const next = data["@odata.nextLink"];
-  if (next) continuationPath(next, initial, "Unsafe OneDrive continuation URL");
-  return { count: items.length, items, next_cursor: next ? encodeCursor(next, scope) : null };
+// Store continuations in process so opaque Graph query bytes never reach callers.
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+type DriveCursor = { scope: string; next: string; seen: string[]; expires: number };
+const cursors = new Map<string, DriveCursor>();
+
+function remember(cursor: DriveCursor) {
+  const key = randomBytes(32).toString("base64url");
+  for (const [id, record] of cursors) if (record.expires <= Date.now()) cursors.delete(id);
+  if (cursors.size >= 1024) cursors.delete(cursors.keys().next().value!);
+  cursors.set(key, cursor);
+  return key;
 }
 
-export async function listOneDrive(config: OutlookConfig, params: DriveAddress & { limit?: number; cursor?: string }): Promise<unknown> {
-  validateAddress(params);
-  const limit = params.limit ?? 50;
+interface DrivePage { limit?: number; cursor?: string; pages?: number }
+
+async function drivePages(config: OutlookConfig, params: DrivePage, resource: string, limit: number, folder?: DriveAddress) {
+  const pages = params.pages ?? 1;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) return { error: "limit must be an integer between 1 and 200" };
-  const denied = deniedPaths(config);
-  const token = await getGraphAccessToken(config, filesReadScopes(config));
-  let address: DriveAddress = params;
-  if (denied.length) {
-    const folder = await checkedItem(config, token, params);
-    if (!folder.folder) throw new Error("Expected a OneDrive folder");
-    address = { item_id: folder.id };
+  if (!Number.isInteger(pages) || pages < 1 || pages > 50) return { error: "pages must be an integer between 1 and 50" };
+  const scope = digest(JSON.stringify([config, resource, limit]));
+  const cursor = params.cursor && cursors.get(params.cursor);
+  if (params.cursor !== undefined && (!cursor || cursor.scope !== scope || cursor.expires <= Date.now())) {
+    throw new Error("Invalid or expired OneDrive cursor. Restart enumeration.");
   }
-  return page(config, token, `${childrenPath(address)}?$top=${limit}&$select=${SELECT}`, params.cursor);
+  const protectedMode = deniedPaths(config).length > 0;
+  const token = await getGraphAccessToken(config, filesReadScopes(config));
+  if (folder && protectedMode) {
+    const item = await checkedItem(config, token, folder);
+    if (!item.folder) throw new Error("Expected a OneDrive folder");
+    resource = childrenPath({ item_id: item.id });
+  }
+  const initial = `${resource}?$top=${limit}&$select=${SELECT}`;
+  const validate = (next: string) => continuationPath(next, initial, "Unsafe OneDrive continuation URL");
+  const seen = new Set(cursor ? cursor.seen : []);
+  let path = cursor ? validate(cursor.next) : initial;
+  const items: Record<string, unknown>[] = [];
+  for (let i = 1; ; i++) {
+    seen.add(digest(path));
+    const data = await graphJson<{ value?: DriveItem[]; "@odata.nextLink"?: string }>("GET", path, token);
+    if (!Array.isArray(data?.value) || data.value.length > limit) throw new Error("Invalid OneDrive page or page size");
+    const next = data["@odata.nextLink"];
+    if (next !== undefined) {
+      path = validate(next);
+      if (seen.has(digest(path))) throw new Error("Repeated OneDrive continuation");
+    }
+    for (const candidate of data.value) {
+      if (!protectedMode) { items.push(formatItem(candidate)); continue; }
+      try {
+        if (!candidate.id || candidate.remoteItem) continue;
+        const item = await checkedItem(config, token, { item_id: candidate.id });
+        items.push(formatItem(item));
+      } catch { /* Excluded or unverifiable entries never escape in results. */ }
+    }
+    if (!next || i === pages || seen.size >= 50) {
+      const next_cursor = next && seen.size < 50
+        ? remember({ scope, next, seen: [...seen], expires: Date.now() + 3600_000 }) : null;
+      return { count: items.length, items, truncated: !!next, next_cursor };
+    }
+  }
 }
 
-export async function searchOneDrive(config: OutlookConfig, params: { query: string; limit?: number; cursor?: string }): Promise<unknown> {
+export async function listOneDrive(config: OutlookConfig, params: DriveAddress & DrivePage): Promise<unknown> {
+  return drivePages(config, params, childrenPath(params), params.limit ?? 50, params);
+}
+
+export async function searchOneDrive(config: OutlookConfig, params: { query: string } & DrivePage): Promise<unknown> {
   const query = params.query?.trim();
   if (!query) return { error: "query is required" };
-  const limit = params.limit ?? 25;
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) return { error: "limit must be an integer between 1 and 200" };
-  deniedPaths(config);
-  const token = await getGraphAccessToken(config, filesReadScopes(config));
   const escaped = encodeURIComponent(query.replace(/'/g, "''"));
-  return page(config, token, `/me/drive/root/search(q='${escaped}')?$top=${limit}&$select=${SELECT}`, params.cursor);
+  return drivePages(config, params, `/me/drive/root/search(q='${escaped}')`, params.limit ?? 25);
 }
 
 export async function getOneDriveMetadata(config: OutlookConfig, params: DriveAddress): Promise<unknown> {

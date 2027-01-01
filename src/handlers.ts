@@ -8,16 +8,19 @@
 import { MAIL_COUNT_LIMIT, MAIL_REQUEST_LIMIT, readApprovedFiles, type TransferContext } from "./local-file.js";
 import { composeMailBody, textToHtml, type MailSignature, type SignatureOptions } from "./mail-signature.js";
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import {
   GraphTokenManager,
   graphRequest,
+  getDisallowedGraphScopes,
+  checkMicrosoftApp,
   graphId,
   graphError,
   isM365FeatureEnabled,
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
-import { DirectTokenStateStore } from "./direct-token-state.js";
-import { calendarContinuationPath, calendarEventPath, continuationPath, GRAPH_BASE } from "./graph-url.js";
+import { DEFAULT_DIRECT_TOKEN_STATE_PATH, DirectTokenStateStore } from "./direct-token-state.js";
+import { calendarEventPath, continuationPath, GRAPH_BASE } from "./graph-url.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,7 +48,7 @@ export interface OutlookCalendarConfig {
 // Constants
 // ---------------------------------------------------------------------------
 
-const CALENDAR_PAGE_LIMIT = 50;
+const PAGE_LIMIT = 50;
 const GRAPH_JSON_LIMIT = 8 * 1024 * 1024;
 const SAVE_FILE_LIMIT = 25 * 1024 * 1024;
 const SAVE_TOTAL_LIMIT = 50 * 1024 * 1024;
@@ -181,6 +184,15 @@ export async function getGraphAccessToken(
   config: OutlookCalendarConfig,
   scopes: readonly string[],
 ): Promise<string> {
+  if (getDisallowedGraphScopes(scopes, config.features).length) {
+    throw new Error("Requested access is disabled for this Microsoft 365 account");
+  }
+  if (!config.tokenBrokerUrl) {
+    checkMicrosoftApp(config.tenant, config.clientId);
+    if (config.tenant.toLowerCase() !== "consumers" && resolve(config.directTokenStatePath) === DEFAULT_DIRECT_TOKEN_STATE_PATH) {
+      throw new Error("Set a separate directTokenStatePath for this Microsoft tenant");
+    }
+  }
   const configError = getAuthConfigError(config);
   if (configError) throw new Error(configError);
   return getTokenManager(config).getAccessToken(scopes);
@@ -208,29 +220,59 @@ async function graphGet(token: string, path: string, extraHeaders: Record<string
   return parseGraphJson(res.data);
 }
 
-async function readCalendarView(
-  token: string,
-  path: string,
-  headers: Record<string, string> = {},
-): Promise<Array<Record<string, unknown>>> {
-  const events: Array<Record<string, unknown>> = [];
-  const visited = new Set<string>();
-  let pagePath = path;
-  for (let pageNumber = 0; pageNumber < CALENDAR_PAGE_LIMIT; pageNumber++) {
-    if (visited.has(pagePath)) throw new Error("Microsoft Graph repeated a calendar continuation link");
-    visited.add(pagePath);
-    const response = await httpGet(`${GRAPH_BASE}${pagePath}`, token, headers);
-    const page: { value?: Array<Record<string, unknown>>; "@odata.nextLink"?: unknown } =
-      parseGraphJson(response.data);
-    if (!Array.isArray(page?.value)) throw new Error("Microsoft Graph did not return a calendar page");
-    events.push(...page.value);
+type GraphRow = Record<string, unknown>;
+
+async function readCollection(token: string, initial: string, resource: string, options: {
+  headers?: Record<string, string>;
+  limit?: number;
+  matches?: (row: GraphRow) => boolean;
+  maxResponseBytes?: number;
+} = {}) {
+  const rows: GraphRow[] = [];
+  const seen = new Set<string>();
+  let path = initial;
+  const calendar = resource === "calendar";
+  const invalid = calendar ? "Microsoft Graph returned an invalid calendar continuation link"
+    : `Invalid Microsoft Graph ${resource} continuation link`;
+  for (;;) {
+    seen.add(path);
+    const page = await graphGet(token, path, options.headers, options.maxResponseBytes) as GraphRow;
+    if (!Array.isArray(page.value) || page.value.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
+      throw new Error(calendar ? "Microsoft Graph did not return a calendar page"
+        : `Invalid Microsoft Graph ${resource === "mail" ? "mail search" : resource} response`);
+    }
     const next = page["@odata.nextLink"];
-    if (next === undefined) return events;
-    const linkError = "Microsoft Graph returned an invalid calendar continuation link";
-    if (typeof next !== "string") throw new Error(linkError);
-    pagePath = calendarContinuationPath(next, path, linkError);
+    if (next !== undefined && typeof next !== "string") throw new Error(invalid);
+    const continuation = next === undefined ? undefined : continuationPath(next, initial, invalid);
+    if (continuation && seen.has(continuation)) {
+      throw new Error(`Microsoft Graph repeated a ${resource} continuation link during pagination`);
+    }
+    for (const row of page.value) {
+      if (options.matches && !options.matches(row)) continue;
+      if (rows.length === options.limit) return { rows, truncated: true };
+      rows.push(row);
+    }
+    if (!continuation) return { rows, truncated: false };
+    if (rows.length === options.limit || seen.size >= PAGE_LIMIT) {
+      // Calendar windows and lookup tables feed access checks and writes.
+      // Never use a partial set for those operations.
+      if (!options.limit) throw new Error(`Microsoft Graph ${resource} query exceeded the ${PAGE_LIMIT}-page limit`);
+      return { rows, truncated: true };
+    }
+    path = continuation;
   }
-  throw new Error(`Microsoft Graph calendar query exceeded the ${CALENDAR_PAGE_LIMIT}-page limit`);
+}
+
+async function calendarMap(token: string) {
+  const { rows } = await readCollection(token, "/me/calendars?$select=id,name&$top=50", "calendar");
+  const map: Record<string, string> = Object.create(null);
+  for (const { name, id } of rows) {
+    if (typeof name !== "string" || typeof id !== "string" || !id) throw new Error("Invalid Microsoft Graph calendar");
+    const key = name.toLowerCase();
+    if (map[key] && map[key] !== id) throw new Error("Ambiguous calendar name. Check your calendar settings.");
+    map[key] = id;
+  }
+  return map;
 }
 
 async function graphPost(token: string, path: string, body: unknown): Promise<unknown> {
@@ -286,8 +328,7 @@ function formatTask(task: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function listTaskLists(token: string): Promise<Array<Record<string, unknown>>> {
-  const data = await graphGet(token, "/me/todo/lists?$top=100") as { value: Array<Record<string, unknown>> };
-  return data.value ?? [];
+  return (await readCollection(token, "/me/todo/lists?$top=100", "task lists")).rows;
 }
 
 async function resolveTaskList(
@@ -300,7 +341,9 @@ async function resolveTaskList(
   }
   const sel = selector?.trim().toLowerCase();
   const byId = selector ? lists.find(l => String(l.id ?? "") === selector) : undefined;
-  const byName = sel ? lists.find(l => String(l.displayName ?? "").trim().toLowerCase() === sel) : undefined;
+  const matches = sel ? lists.filter(l => String(l.displayName ?? "").trim().toLowerCase() === sel) : [];
+  if (!byId && matches.length > 1) throw new Error("Ambiguous task list. Specify the list ID.");
+  const byName = matches[0];
   if (sel && !byId && !byName) throw new Error("Task list not found. Check the list and account.");
   const byDefault = lists.find(l => TASK_LIST_DEFAULTS.includes(String(l.displayName ?? "").trim().toLowerCase()));
   const chosen = byId ?? byName ?? byDefault ?? lists[0];
@@ -425,9 +468,7 @@ export async function fetchCalendar(
   const calendar = params.calendar ?? "all";
   const days = params.days ?? 7;
   const token = await getGraphAccessToken(config, SCOPES.calendarRead);
-  const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value: Array<{ name: string; id: string }> };
-  const calMap: Record<string, string> = {};
-  for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
+  const calMap = await calendarMap(token);
   const start = todayLocalDate();
   const end = addDays(start, days);
   // `calendars` (set by the access-control layer) narrows "all" to the readable keys.
@@ -436,10 +477,10 @@ export async function fetchCalendar(
   for (const key of keys) {
     const searchNames = calendarSearchNames(config, key);
     const calId = searchNames.map(n => calMap[n]).find(Boolean);
-    if (!calId) { results[key] = { label: key, error: `Calendar not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] }; continue; }
+    if (!calId) { results[key] = { label: key, error: "Calendar not found. Check the configured calendar names.", events: [] }; continue; }
     const qp = new URLSearchParams({ "$select": "id,subject,start,end,location,organizer,attendees,responseStatus,showAs,isAllDay,body,sensitivity", "$orderby": "start/dateTime", "$top": "100", startDateTime: queryMidnight(start), endDateTime: queryMidnight(end) }).toString();
-    const events = (await readCalendarView(token, `/me/calendars/${graphId(calId)}/calendarView?${qp}`)).map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
-    results[key] = { label: key === "personal" ? "Personal" : "Family", count: events.length, start_date: start, end_date: end, events };
+    const events = (await readCollection(token, `/me/calendars/${graphId(calId)}/calendarView?${qp}`, "calendar")).rows.map(key === "family" && config.maskPrivateFamilyEvents ? formatSharedFamilyEvent : formatEvent);
+    results[key] = { label: key === "personal" ? "Personal" : "Family", count: events.length, truncated: false, start_date: start, end_date: end, events };
   }
   return results;
 }
@@ -482,12 +523,10 @@ export async function createEvent(
   // Resolve calendar ID
   let calId: string | undefined;
   const calKey = params.calendar ?? "personal";
-  const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value: Array<{ name: string; id: string }> };
-  const calMap: Record<string, string> = {};
-  for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
+  const calMap = await calendarMap(token);
   const searchNames = calendarSearchNames(config, calKey);
   calId = searchNames.map(n => calMap[n]).find(Boolean);
-  if (!calId) return { error: `Calendar '${calKey}' not found. Available: ${Object.keys(calMap).join(", ")}` };
+  if (!calId) return { error: "Calendar not found. Check the configured calendar names." };
 
   const body: Record<string, unknown> = { subject: params.subject };
   if (params.is_all_day) {
@@ -672,9 +711,7 @@ export async function resolveEventCalendar(
     id?: string; name?: string;
   };
   if (!cal?.id) return { error: "event or its calendar was not found" };
-  const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value?: Array<{ name: string; id: string }> };
-  const calMap: Record<string, string> = {};
-  for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
+  const calMap = await calendarMap(token);
   const name = cal.name?.toLowerCase() ?? "";
   for (const key of Object.keys(CALENDAR_DEFAULTS)) {
     const names = calendarSearchNames(config, key);
@@ -842,12 +879,10 @@ export async function queryEvents(
   // calendar; without one, queries hit the default calendar (/me/events).
   let calendarBase = "/me";
   if (params.calendar && params.calendar !== "default") {
-    const calData = await graphGet(token, "/me/calendars?$select=id,name&$top=50") as { value: Array<{ name: string; id: string }> };
-    const calMap: Record<string, string> = {};
-    for (const c of calData.value ?? []) calMap[c.name.toLowerCase()] = c.id;
+    const calMap = await calendarMap(token);
     const calId = calendarSearchNames(config, params.calendar).map(n => calMap[n]).find(Boolean);
     if (!calId) {
-      return { error: `Calendar "${params.calendar}" not found. Available: ${Object.keys(calMap).join(", ")}`, events: [] };
+      return { error: "Calendar not found. Check the configured calendar names.", events: [] };
     }
     calendarBase = `/me/calendars/${graphId(calId)}`;
   }
@@ -859,8 +894,8 @@ export async function queryEvents(
 
   if (params.uid) {
     const filter = encodeURIComponent(`iCalUId eq '${esc(params.uid)}'`);
-    const res = await graphGet(token, `${calendarBase}/events?$filter=${filter}`) as { value: Array<Record<string, unknown>> };
-    return { events: (res.value ?? []).map(formatEvent) };
+    const { rows } = await readCollection(token, `${calendarBase}/events?$filter=${filter}`, "calendar");
+    return { events: rows.map(formatEvent), truncated: false };
   }
 
   const format = params.calendar === "family" && config.maskPrivateFamilyEvents
@@ -903,19 +938,20 @@ export async function queryEvents(
     // "personal"/"family" resolve by name the same way m365_calendars_fetch does.
     const viewPath = `${calendarBase}/calendarView?${qp}`;
 
-    const rows = await readCalendarView(token, viewPath, { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` });
+    const { rows } = await readCollection(token, viewPath, "calendar", {
+      headers: { Prefer: `outlook.timezone="${QUERY_TIMEZONE}"` },
+    });
     const events = applyFilters(rows.map(format));
-    return { calendar: params.calendar ?? "default", start_date: startDate, end_date: lastDay, count: events.length, events };
+    return { calendar: params.calendar ?? "default", start_date: startDate, end_date: lastDay, count: events.length, events, truncated: false };
   }
 
   // No date bounds: plain event list for text/attendee search.
   const qs = params.text
     ? `?$filter=${encodeURIComponent(`contains(subject,'${esc(params.text)}')`)}&$top=50&$orderby=start/dateTime`
     : `?$top=20&$orderby=start/dateTime`;
-  const res = await graphGet(token, `${calendarBase}/events${qs}`) as { value: Array<Record<string, unknown>> };
-  const events = applyFilters((res.value ?? []).map(format));
-
-  return { count: events.length, events };
+  const { rows } = await readCollection(token, `${calendarBase}/events${qs}`, "calendar");
+  const events = applyFilters(rows.map(format));
+  return { count: events.length, events, truncated: false };
 }
 export async function getInbox(
   config: OutlookMailConfig,
@@ -923,7 +959,6 @@ export async function getInbox(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
-  const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const limit = params.limit ?? 10;
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
     return { error: "limit must be an integer from 1 to 1000" };
@@ -931,8 +966,9 @@ export async function getInbox(
   const folder = params.folder ?? "inbox";
   let path = `/me/mailFolders/${graphId(folder)}/messages?$top=${limit}&$select=subject,from,receivedDateTime,isRead,hasAttachments,bodyPreview&$orderby=receivedDateTime%20desc`;
   if (params.unread) path += "&$filter=isRead%20eq%20false";
-  const data = await graphGet(token, path) as { value: Array<Record<string, unknown>> };
-  return { messages: (data.value ?? []).map(m => formatMessage(m, true)), count: data.value?.length ?? 0 };
+  const token = await getGraphAccessToken(config, SCOPES.mailRead);
+  const { rows, truncated } = await readCollection(token, path, "mail", { limit });
+  return { messages: rows.map(m => formatMessage(m, true)), count: rows.length, truncated };
 }
 
 export async function searchMail(
@@ -988,40 +1024,20 @@ export async function searchMail(
   }
 
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
-  const resource = "/me/messages";
-  let path: string | undefined = `${resource}?${options}`;
-  const visited = new Set<string>();
-  const messages: ReturnType<typeof formatMessage>[] = [];
-  while (path && messages.length < limit) {
-    if (visited.has(path) || visited.size >= 50) {
-      throw new Error("Microsoft Graph search pagination limit exceeded");
-    }
-    visited.add(path);
-    const res = await httpGet(`${GRAPH_BASE}${path}`, token);
-    const page = parseGraphJson(res.data) as {
-      value: Array<Record<string, unknown>>;
-      "@odata.nextLink"?: string;
-    };
-    if (!Array.isArray(page.value)) throw new Error("Invalid Microsoft Graph mail search response");
-    for (const message of page.value) {
+  const { rows, truncated } = await readCollection(token, `/me/messages?${options}`, "mail", {
+    limit,
+    matches(message) {
       // Graph cannot combine $search and $filter.
-      if (query && structured) {
-        const from = message.from as { emailAddress?: { address?: string } } | undefined;
-        const received = Date.parse(String(message.receivedDateTime));
-        if (sender && from?.emailAddress?.address?.toLowerCase() !== sender.toLowerCase()) continue;
-        if (subject && !String(message.subject ?? "").toLowerCase().includes(subject.toLowerCase())) continue;
-        if (since !== undefined && !(received >= since)) continue;
-        if (until !== undefined && !(received < until)) continue;
-      }
-      messages.push(formatMessage(message, true));
-      if (messages.length === limit) break;
-    }
-    const next: string | undefined = page["@odata.nextLink"];
-    path = messages.length < limit && next
-      ? continuationPath(next, resource, "Invalid Microsoft Graph mail continuation link")
-      : undefined;
-  }
-  return { messages, count: messages.length };
+      if (!query || !structured) return true;
+      const from = message.from as { emailAddress?: { address?: string } } | undefined;
+      const received = Date.parse(String(message.receivedDateTime));
+      if (sender && from?.emailAddress?.address?.toLowerCase() !== sender.toLowerCase()) return false;
+      if (subject && !String(message.subject ?? "").toLowerCase().includes(subject.toLowerCase())) return false;
+      if (since !== undefined && !(received >= since)) return false;
+      return until === undefined || received < until;
+    },
+  });
+  return { messages: rows.map(m => formatMessage(m, true)), count: rows.length, truncated };
 }
 
 export async function readMessage(
@@ -1067,19 +1083,17 @@ export async function saveAttachments(
   const token = await getGraphAccessToken(config, SCOPES.mailRead);
   const filters = params.content_types ?? ["image/*"];
   const path = `/me/messages/${graphId(msgId)}/attachments`;
-  const attData = await graphGet(token, `${path}?$select=id,name,contentType,size,isInline`, {}, 1024 * 1024) as {
-    value: Array<Record<string, unknown>>;
-    "@odata.nextLink"?: string;
-  };
+  const { rows, truncated } = await readCollection(token, `${path}?$select=id,name,contentType,size,isInline`,
+    "attachments", { maxResponseBytes: 1024 * 1024, limit: 1000 });
   const warnings: string[] = [];
-  if (attData["@odata.nextLink"]) warnings.push("Only the first page of attachments was processed.");
+  if (truncated) warnings.push("Only part of the attachment metadata was processed.");
   let remaining = SAVE_TOTAL_LIMIT;
   let downloads = 0;
   const saved: string[] = [];
   const skippedExisting: string[] = [];
   let staging: string | undefined;
   try {
-    for (const att of attData.value ?? []) {
+    for (const att of rows) {
       const ct = String(att.contentType ?? "");
       const matches = filters.some(f => f.endsWith("/*") ? ct.startsWith(f.slice(0, -1)) : ct === f);
       if (!matches || typeof att.id !== "string" || !att.id) continue;
@@ -1152,7 +1166,7 @@ export async function saveAttachments(
       await rmdir(staging);
     }
   }
-  return { saved, count: saved.length, skipped_existing: skippedExisting, ...(warnings.length && { warnings }) };
+  return { saved, count: saved.length, truncated: warnings.length > 0, skipped_existing: skippedExisting, ...(warnings.length && { warnings }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1546,14 +1560,14 @@ export async function listOrCreateFolder(
   }
 
   // List all top-level mail folders
-  const data = await graphGet(token, "/me/mailFolders?$top=100&$select=id,displayName,totalItemCount,unreadItemCount") as { value: Array<Record<string, unknown>> };
-  const folders = (data.value ?? []).map(f => ({
+  const { rows, truncated } = await readCollection(token, "/me/mailFolders?$top=100&$select=id,displayName,totalItemCount,unreadItemCount", "mail folders", { limit: 1000 });
+  const folders = rows.map(f => ({
     id: String(f.id ?? ""),
     name: String(f.displayName ?? ""),
     total_items: Number(f.totalItemCount ?? 0),
     unread_items: Number(f.unreadItemCount ?? 0),
   }));
-  return { count: folders.length, folders };
+  return { count: folders.length, folders, truncated };
 }
 
 // ---------------------------------------------------------------------------
@@ -1572,7 +1586,7 @@ export async function listTaskListsHandler(
   const token = await getGraphAccessToken(config, taskReadScopes(config));
   const lists = await listTaskLists(token);
   return {
-    count: lists.length,
+    count: lists.length, truncated: false,
     lists: lists.map(list => ({
       id: String(list.id ?? ""),
       display_name: String(list.displayName ?? ""),
@@ -1587,19 +1601,18 @@ export async function listTasks(
 ): Promise<unknown> {
   const authError = getAuthConfigError(config);
   if (authError) return { error: authError };
+  const limit = params.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) return { error: "limit must be an integer from 1 to 1000" };
   const token = await getGraphAccessToken(config, taskReadScopes(config));
   const resolved = await resolveTaskList(token, params.task_list);
-  const data = await graphGet(token, `/me/todo/lists/${graphId(resolved.id)}/tasks?$top=100`) as { value: Array<Record<string, unknown>> };
-  let tasks = (data.value ?? []).map(formatTask);
-  if (!params.include_completed) {
-    tasks = tasks.filter(t => String((t as Record<string, unknown>).status ?? "") !== "completed");
-  }
-  const limit = params.limit ?? 20;
+  const { rows, truncated } = await readCollection(token, `/me/todo/lists/${graphId(resolved.id)}/tasks?$top=100`, "tasks", {
+    limit, matches: task => !!params.include_completed || task.status !== "completed",
+  });
   return {
     list_id: resolved.id,
     list_name: resolved.name,
-    count: tasks.slice(0, limit).length,
-    tasks: tasks.slice(0, limit),
+    count: rows.length, truncated,
+    tasks: rows.map(formatTask),
   };
 }
 

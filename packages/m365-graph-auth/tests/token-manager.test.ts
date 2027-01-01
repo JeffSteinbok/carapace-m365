@@ -229,3 +229,32 @@ it("retries throttled and transient reads but respects long Retry-After delays",
   expect((await retryGraphRead(busy, () => "60")).status).toBe(429);
   expect(busy).toHaveBeenCalledOnce();
 });
+
+it.each(["direct", "broker"])("checks all reported grants before cache or rotation in %s mode", async mode => {
+  const request = vi.fn<HttpRequest>()
+    .mockResolvedValueOnce(response({ access_token: "cached", expires_in: 20, scope: "Mail.Read Files.Read" }))
+    .mockResolvedValueOnce(response({ access_token: "partial", scope: "Mail.Read", refresh_token: "private" }))
+    .mockResolvedValueOnce(response({ access_token: "full", scope: "mail.read https://graph.microsoft.com/Files.Read" }));
+  const onRefreshToken = vi.fn();
+  const config = mode === "direct" ? { clientId: "own", tenant: "organizations", refreshToken: "mock" }
+    : { tokenBrokerUrl: "https://broker.example.invalid/token/work", tokenBrokerSecret: "mock" };
+  const manager = new GraphTokenManager({ ...config, request, onRefreshToken });
+  const scopes = ["Mail.Read", "Files.Read"];
+  expect(await manager.getAccessToken(scopes)).toBe("cached");
+  await expect(manager.getAccessToken(scopes)).rejects.toThrow("incomplete scopes");
+  expect(onRefreshToken).not.toHaveBeenCalled();
+  expect(await manager.getAccessToken(scopes)).toBe("full");
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("never retries a token request or falls back after explicit denial", async () => {
+  const request = vi.fn<HttpRequest>()
+    .mockResolvedValueOnce(response({ access_token: "cached", expires_in: 30 }))
+    .mockResolvedValueOnce(response({ error: "scope_not_allowed" }, 403));
+  const manager = new GraphTokenManager({
+    tokenBrokerUrl: "https://broker.example.invalid/token", tokenBrokerSecret: "mock", request,
+  });
+  await manager.getAccessToken(["Mail.Read"]);
+  await expect(manager.getAccessToken(["Mail.Read"])).rejects.toThrow("HTTP 403");
+  expect(request).toHaveBeenCalledTimes(2);
+});

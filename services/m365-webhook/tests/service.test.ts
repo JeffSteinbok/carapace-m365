@@ -556,6 +556,13 @@ describe("multiple broker accounts", () => {
     const port = (server.address() as { port: number }).port;
     try {
       const body = { scopes: ["Mail.Read"] };
+      const authorization = "Bearer second-secret";
+      for (const input of [{ ...body, account: "first" }, { ...body, sender: "other" },
+        { scopes: ["Mail.Read", "Files.ReadWrite"] }]) {
+        expect((await callServer(port, { body: input, path: "/token/second", authorization })).status).toBeGreaterThanOrEqual(400);
+      }
+      expect((await callServer(port, { body, path: "/token/second?account=first", authorization })).status).toBe(400);
+      expect(second.context.tokenSource.getToken).not.toHaveBeenCalled();
       expect((await callServer(port, { body, path: "/token/second", authorization: "Bearer first-secret" })).status).toBe(403);
       expect((await callServer(port, { body, path: "/token/unknown", authorization: "Bearer first-secret" })).status).toBe(403);
       expect(JSON.parse((await callServer(port, { body, authorization: "Bearer first-secret" })).body).access_token).toBe("first-token");

@@ -63,13 +63,13 @@ export class DirectTokenStateStore {
       } catch {
         // Best effort only where restrictive permissions are supported.
       }
-    } catch (error) {
+    } catch {
       try {
         unlinkSync(temporary);
       } catch {
         // Ignore cleanup failures and report the original write error.
       }
-      throw new Error(`Could not write Microsoft 365 direct-token state at ${this.path}: ${error}`);
+      throw new Error("Could not write Microsoft 365 direct-token state. Check directory permissions.");
     }
   }
 }

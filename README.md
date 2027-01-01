@@ -347,31 +347,38 @@ writer per file. For concurrent clients, use the broker.
 
 ## Least-privilege permissions
 
-Choose the narrowest delegated permission that supports the desired operation.
+Each feature uses the name of its Microsoft Graph delegated permission.
+Use the spelling below in your v3 configuration.
 
-| Feature | Desired capability | Minimum Microsoft Graph delegated permission |
-|---|---|---|
-| `Contacts.Read` | Search the default Outlook contacts folder | `Contacts.Read` |
-| `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
-| `Mail.ReadWrite` | Save drafts, move, flag, delete or read messages | `Mail.ReadWrite` |
-| `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
-| `MailboxSettings.Read` | Inspect Inbox rules, categories or automatic replies | `MailboxSettings.Read` |
-| `MailboxSettings.ReadWrite` | Manage rules, categories or automatic replies | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
-| `Calendars.ReadBasic` | Masked personal and family free/busy | `Calendars.ReadBasic` |
-| `Calendars.Read` | Read calendars/events | `Calendars.Read` |
-| `Calendars.ReadWrite` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
-| `Tasks.Read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
-| `Tasks.ReadWrite` | Create, update, complete, or delete tasks; also enables reads | `Tasks.ReadWrite` |
-| `Files.Read` | List, search, inspect versions and sharing, read text or download files | `Files.Read` |
-| `Files.ReadWrite` | Upload, create, move, rename, or delete OneDrive content; also enables reads | `Files.ReadWrite` |
-| `Notes.Create` | Discover notebooks and sections and create OneNote pages | `Notes.Create` |
-| `Notes.Read` | Discover notebooks, sections and pages, read and search OneNote text | `Notes.Read` |
-| `Notes.ReadWrite` | Append plain text to a OneNote page | `Notes.ReadWrite` |
-| Login-only | Receive a reusable refresh token during login | `offline_access` |
+| Feature / Graph permission | What it enables |
+|---|---|
+| `Contacts.Read` | Search the default Outlook contacts folder |
+| `Mail.Read` | List, search and read mail, download attachments and receive Inbox notifications |
+| `Mail.ReadWrite` | Save drafts and move, flag or delete messages |
+| `Mail.Send` | Send, reply to or forward mail |
+| `MailboxSettings.Read` | View Inbox rules, categories and automatic replies |
+| `MailboxSettings.ReadWrite` | Manage Inbox rules, categories and automatic replies |
+| `Calendars.ReadBasic` | Check personal and family availability with event details masked |
+| `Calendars.Read` | Read calendars and events |
+| `Calendars.ReadWrite` | Create, update or delete events and meetings |
+| `Tasks.Read` | Read Microsoft To Do lists and tasks |
+| `Tasks.ReadWrite` | Create, update, complete or delete tasks |
+| `Files.Read` | List and search OneDrive files, inspect versions and sharing, read text and download files |
+| `Files.ReadWrite` | Upload, create, move, rename or delete OneDrive content |
+| `Notes.Create` | Discover notebooks and sections and create OneNote pages |
+| `Notes.Read` | Discover notebooks, sections and pages, read and search OneNote text |
+| `Notes.ReadWrite` | Append plain text to a OneNote page |
 
-Outside OneNote, a ReadWrite feature enables the corresponding read tools.
-Login requests both scope names. The three OneNote features, `Mail.Send`
-and `Calendars.ReadBasic` stay independent. Use canonical spelling in v3 JSON. The local mail store search requires the `Mail.Read`
+**Implied reads.** Except for OneNote, each `ReadWrite` feature also enables
+the corresponding `Read` tools. Login requests both scopes. For example,
+`Mail.ReadWrite` includes `Mail.Read`. Enable `Mail.Send`, `Calendars.ReadBasic`
+and each OneNote feature separately.
+
+**Sign-in only.** The login script adds `offline_access` for refresh tokens
+and `openid` for sign-in. With `--env-file`, it also requests `profile` and
+`email`. Leave these scopes out of `features`.
+
+The local mail store search requires the `Mail.Read`
 feature and a configured store but uses no Graph token. Set `mailStorePath` on its owning account.
 Meeting creation requires an individual opt-in and personal calendar write access. Mailbox settings grants
 extend beyond Inbox rules. Local sender and approval checks, calendar

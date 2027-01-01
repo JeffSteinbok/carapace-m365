@@ -66,11 +66,14 @@ export function withCliParams(factory: unknown, describe: (agentId?: string) => 
       return {
         ...tool,
         execute(id, input, ...rest) {
-          // With a single registered tool the SDK treats even a disabled
-          // command name as its first positional argument.
-          const command = process.argv[2]?.replaceAll("-", "_");
-          if (id === "cli" && command?.startsWith("m365_") && command !== tool.name) {
-            throw new Error("Unknown or disabled Microsoft 365 command");
+          // SDK suffix matching and its single-tool positional fallback can
+          // dispatch a different command. Only an explicit --json=... can
+          // precede the full command without consuming it as a flag value.
+          if (id === "cli") {
+            const command = process.argv.slice(2).find(arg => !arg.startsWith("--json="));
+            if (command?.replaceAll("-", "_") !== tool.name) {
+              throw new Error("Unknown or disabled Microsoft 365 command. Put the full command first.");
+            }
           }
           const params = id === "cli"
             ? cliParams(tool.parameters as TObject, input as Record<string, unknown>)

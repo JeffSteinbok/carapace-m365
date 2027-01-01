@@ -349,8 +349,9 @@ Choose the narrowest delegated permission that supports the desired operation.
 | `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
 | `Mail.ReadWrite` | Save drafts, move, flag, delete or read messages | `Mail.ReadWrite` |
 | `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
-| `MailboxSettings.Read` | List and inspect Outlook Inbox rules | `MailboxSettings.Read` |
-| `MailboxSettings.ReadWrite` | Manage Inbox rules and enable reads | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `MailboxSettings.Read` | Inspect Inbox rules, categories or automatic replies | `MailboxSettings.Read` |
+| `MailboxSettings.ReadWrite` | Manage rules, categories or automatic replies | `MailboxSettings.ReadWrite` and `MailboxSettings.Read` |
+| `Calendars.ReadBasic` | Masked free/busy and work schedule lookups | `Calendars.ReadBasic` |
 | `Calendars.Read` | Read calendars/events | `Calendars.Read` |
 | `Calendars.ReadWrite` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
@@ -360,7 +361,7 @@ Choose the narrowest delegated permission that supports the desired operation.
 | Login-only | Receive a reusable refresh token during login | `offline_access` |
 
 A ReadWrite feature enables the corresponding read tools. Login requests
-both scope names. `Mail.Send` stays independent. Feature spelling is
+both scope names. `Mail.Send` and `Calendars.ReadBasic` stay independent. Feature spelling is
 case-insensitive. The local mail store search requires the `Mail.Read`
 feature and a configured store but uses no Graph token. That search and
 meeting creation remain default-account only. Mailbox settings grants
@@ -416,13 +417,16 @@ variables, defaults and examples.
 
 ## Tools
 
-The [tool reference](docs/TOOLS.md) lists all 56 tools and their requirements.
+The [tool reference](docs/TOOLS.md) lists all 71 tools and their requirements.
 [Optional tools](docs/TOOLS.md#optional-mail-contacts-and-to-do-tools) add
-contact search, cross-folder conversations, dated follow-ups, linked tasks,
-checklists and reviewed draft editing and submission. Each needs a separate
+contact and phone lookup, conversations, dated follow-ups and reply checks,
+linked tasks, checklists and reviewed draft editing and submission.
+[Calendar and mailbox tools](docs/TOOLS.md#optional-calendar-tools) add
+masked availability, recurrence and invitation controls, categories and
+scheduled out-of-office replies. Each needs a separate
 [account opt-in](docs/CONFIGURATION.md#optional-tools). Existing accounts
 keep their current tool set.
-The generated CLI replaces underscores in tool names with hyphens.
+Use the full command first in the generated CLI, replacing underscores with hyphens.
 
 For human review, use [`m365_mail_save_reply_draft` or `m365_mail_save_reply_all_draft`](docs/TOOLS.md#threaded-reply-drafts)
 to save an unsent reply with the quoted thread. Both work with `Mail.ReadWrite` alone.

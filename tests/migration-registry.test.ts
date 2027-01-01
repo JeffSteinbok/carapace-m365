@@ -10,19 +10,34 @@ import previous from "./fixtures/registry-1.7.json";
 function registered(features?: string[], optionalTools: string[] = []) {
   const names: string[] = [];
   createEntry().register({
-    pluginConfig: features ? { features, optionalTools } : {},
+    pluginConfig: features ? { features, optionalTools, accountType: "work", tenant: "organizations" } : {},
     registerTool(_tool, opts) { names.push(opts!.name!); },
   });
   return names.sort();
 }
 
 const optional = [
+  "m365_calendars_cancel",
+  "m365_calendars_edit",
+  "m365_calendars_free_busy",
+  "m365_calendars_get_schedule",
+  "m365_calendars_instances",
+  "m365_calendars_rsvp",
+  "m365_contacts_lookup_phone",
   "m365_contacts_search",
+  "m365_mail_check_reply",
   "m365_mail_edit_draft",
   "m365_mail_follow_up",
   "m365_mail_review_draft",
   "m365_mail_send_draft",
   "m365_mail_thread",
+  "m365_mailbox_categories_create",
+  "m365_mailbox_categories_delete",
+  "m365_mailbox_categories_list",
+  "m365_mailbox_categories_update",
+  "m365_mailbox_disable_auto_replies",
+  "m365_mailbox_get_auto_replies",
+  "m365_mailbox_schedule_auto_replies",
   "m365_tasks_checklist_create",
   "m365_tasks_checklist_delete",
   "m365_tasks_checklist_list",
@@ -41,7 +56,7 @@ it("covers the 1.7 registry and new tools in the manifest, policy and full regis
   expect(registered([...M365_FEATURES])).toEqual(names.sort());
   names.push(...optional);
   names.sort();
-  expect(names.every(name => /^m365_(mail|contacts|calendars|files|tasks|mailbox_rules)_[a-z_]+$/.test(name))).toBe(true);
+  expect(names.every(name => /^m365_(mail|contacts|calendars|files|tasks|mailbox)_[a-z_]+$/.test(name))).toBe(true);
   expect(Object.keys(TOOL_REQUIRED_FEATURE).sort()).toEqual(names);
   expect(createEntry().contracts?.tools.slice().sort()).toEqual(names);
   expect(registered([...M365_FEATURES], optional)).toEqual(names);
@@ -53,8 +68,8 @@ it("covers the 1.7 registry and new tools in the manifest, policy and full regis
 it("preserves the default and each individual capability without accepting old spellings", () => {
   vi.stubEnv("M365_FEATURES", "");
   try {
-    expect([...Object.values(v2.features), "Contacts.Read"].sort()).toEqual([...M365_FEATURES].sort());
-    expect(M365_FEATURES).toHaveLength(12);
+    expect([...Object.values(v2.features), "Contacts.Read", "Calendars.ReadBasic"].sort()).toEqual([...M365_FEATURES].sort());
+    expect(M365_FEATURES).toHaveLength(13);
     for (const [key, oldNames] of Object.entries(previous)) {
       const feature = v2.features[key as keyof typeof v2.features];
       if (key !== "default") {

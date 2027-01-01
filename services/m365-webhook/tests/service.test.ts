@@ -585,6 +585,7 @@ describe("multiple broker accounts", () => {
       const config = {
         tokenPath: "/token",
         tokenBrokerSecret: id + "-secret",
+        tenant: id === "first" ? "organizations" : "consumers",
         webhookPath: "/m365/webhook",
         features: [...DEFAULT_M365_FEATURES],
       };
@@ -611,7 +612,7 @@ describe("multiple broker accounts", () => {
     };
     const first = account("first", true);
     const second = account("second", false);
-    first.context.config.features.push("MailboxSettings.ReadWrite", "Contacts.Read");
+    first.context.config.features.push("MailboxSettings.ReadWrite", "Contacts.Read", "Calendars.ReadBasic");
     second.context.config.features.push("MailboxSettings.Read");
     const delivery = vi.spyOn(dispatch, "dispatchResults")
       .mockRejectedValueOnce(new Error("dropping failed delivery after 4 attempts"));
@@ -633,12 +634,16 @@ describe("multiple broker accounts", () => {
       expect(JSON.parse((await callServer(port, { body, authorization: "Bearer first-secret" })).body).access_token).toBe("first-token");
       expect(JSON.parse((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).body).access_token).toBe("second-token");
 
-      for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite", "Contacts.Read"]) {
+      for (const scope of ["MailboxSettings.Read", "MailboxSettings.ReadWrite", "Contacts.Read", "Calendars.ReadBasic"]) {
         const body = { scopes: [scope] };
-        expect((await callServer(port, { body, authorization: "Bearer first-secret" })).status).toBe(200);
-        expect((await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" })).status)
-          .toBe(scope === "MailboxSettings.Read" ? 200 : 403);
+        const work = await callServer(port, { body, authorization: "Bearer first-secret" });
+        expect(work.status).toBe(200);
+        expect(JSON.parse(work.body)).toMatchObject({ work_tenant: true, scope });
+        const personal = await callServer(port, { body, path: "/token/second", authorization: "Bearer second-secret" });
+        expect(personal.status).toBe(scope === "MailboxSettings.Read" ? 200 : 403);
+        expect(JSON.parse(personal.body)).not.toHaveProperty("work_tenant");
       }
+      expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["Calendars.ReadBasic"]);
       expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["MailboxSettings.ReadWrite"]);
       expect(second.context.tokenSource.getToken).not.toHaveBeenCalledWith(["Contacts.Read"]);
 

@@ -17,6 +17,8 @@ import {
   type ToolCallContext,
 } from "carapace-plugin-sdk";
 import { draftTools } from "./drafts.js";
+import { calendarTools } from "./calendar-tools.js";
+import { mailboxTools } from "./mailbox-tools.js";
 import { mailAndTaskTools } from "./mail-and-tasks.js";
 import { withCliParams } from "./cli.js";
 import { mailSignatureSchema, type MailSignature } from "./mail-signature.js";
@@ -30,6 +32,7 @@ import {
   validateBrokerUrl,
   M365_FEATURES,
   isM365FeatureEnabled,
+  isWorkTenant,
   parseM365Features,
   type M365Feature,
 } from "@carapace/m365-graph-auth";
@@ -151,11 +154,16 @@ const accountAlias = Type.String({
   pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
   description: "Opt in to showing this public account label and the required feature in tools and results.",
 });
-const optionalTools = [...mailAndTaskTools, ...draftTools];
+const optionalTools = [...mailAndTaskTools, ...draftTools, ...calendarTools, ...mailboxTools];
+const workOnly = new Set<string>(optionalTools.filter(t => t.policy.workOnly).map(t => t.name));
 const optionalFeatures = Object.fromEntries(optionalTools.map(t => [t.name, t.scopes])) as
   Record<typeof optionalTools[number]["name"], readonly M365Feature[]>;
 const optionalNames = Object.keys(optionalFeatures);
 const accountOptions = {
+  accountType: Type.Optional(Type.Union([Type.Literal("personal"), Type.Literal("work")], {
+    description: "Work-only tools require an explicit work profile and an organizational tenant.",
+  })),
+  maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
   optionalTools: Type.Optional(Type.Array(Type.String({ enum: optionalNames }), {
     uniqueItems: true,
     description: "Explicitly enable individual additional tools for this account. Their Graph features are also required. CLI accepts comma-separated names.",
@@ -184,7 +192,6 @@ const accountSchema = Type.Object({
   tokenBrokerSecret: secretInputSchema(Type.String({ minLength: 1 })),
   features: featureList,
   familyCalendarNames: Type.Optional(Type.Array(Type.String())),
-  maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
   personalCalendarNames: Type.Optional(Type.Array(Type.String())),
   access: Type.Optional(Type.Unsafe<AccessConfig>(ACCESS_CONFIG_SCHEMA)),
 });
@@ -1019,9 +1026,22 @@ const createBaseEntry = definePlugin({
       },
     }),
 
-    ...optionalTools.map(({ name, label, description, parameters, run }) => tool({
+    ...optionalTools.map(({ name, label, description, parameters, run, policy }) => tool({
       name, label, description, parameters,
-      execute(params, config) {
+      async execute(params, config, ctx) {
+        if (policy.calendar) {
+          const target = "calendar" in params ? params.calendar : "personal";
+          if (target !== "personal" && target !== "family") throw new Error("Invalid calendar selection");
+          const denied = calendarDenied(config.access, target, policy.calendar, ctx);
+          if (denied) return denied;
+        }
+        if (policy.cancellation) {
+          if (!("event_id" in params && typeof params.event_id === "string" &&
+              "confirm_event_id" in params && typeof params.confirm_event_id === "string")) {
+            throw new Error("Confirm the exact event ID");
+          }
+          requireCalendarDeletion(config, { event_id: params.event_id, confirm_event_id: params.confirm_event_id });
+        }
         return run(params, resolveConfig(config));
       },
     })),
@@ -1135,6 +1155,8 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
 type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
 
 type RoutingConfig = {
+  accountType?: string;
+  tenant?: string;
   optionalTools?: string[] | string;
   accounts?: Record<string, MappedAccount>;
   defaultAgents?: string[];
@@ -1199,6 +1221,12 @@ function accountAccess(config: RoutingConfig) {
   const names = typeof configured === "string" ? configured.split(",").map(value => value.trim()) : configured;
   const enabled = Array.isArray(names) && names.every(value => optionalNames.includes(value)) ? names : [];
   return (name: string) => {
+    if (workOnly.has(name)) {
+      if (config.accountType !== "work") return;
+      const broker = brokerSettings(config).tokenBrokerUrl;
+      const tenant = config.tenant?.trim();
+      if (tenant ? !isWorkTenant(tenant) : !broker && !isWorkTenant(env("M365_TENANT"))) return;
+    }
     const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
     if (!required) return;
     if (typeof required === "string") return isM365FeatureEnabled(features, required) ? required : undefined;
@@ -1217,6 +1245,12 @@ function toolRoute(config: RoutingConfig, agentId: string | undefined, name: str
   }
   if (selected.access !== undefined && (!selected.access || typeof selected.access !== "object" || Array.isArray(selected.access))) {
     throw new Error("Access control requires trusted host configuration");
+  }
+  if (name.startsWith("m365_calendars_") && selected.access && Object.hasOwn(selected.access, "calendars")) {
+    const calendars = selected.access.calendars;
+    if (!calendars || typeof calendars !== "object" || Array.isArray(calendars)) {
+      throw new Error("Invalid calendar access configuration");
+    }
   }
   const alias = selected.accountAlias;
   if (alias !== undefined && !Value.Check(accountAlias, alias)) throw new Error("Invalid public account alias");
@@ -1297,16 +1331,17 @@ export function calendarDenied(
 
 /**
  * Update/delete address events by id only, so find the event's calendar first
- * and require write on it. Skipped (no extra Graph call) when no calendar ACL
- * is configured. Events on any other calendar are denied once an ACL is set.
+ * and require write on it. Skip the lookup only when neither calendar ACLs
+ * nor private family masking are configured.
  */
 async function eventWriteDenied(
   config: Parameters<typeof resolveConfig>[0] & { access?: AccessConfig },
   eventId: string,
   ctx: ToolCallContext | undefined,
 ): Promise<{ error: string } | undefined> {
-  if (!isAccessControlled(config.access, CALENDARS)) return undefined;
-  const found = await resolveEventCalendar(resolveConfig(config), eventId);
+  const resolved = resolveConfig(config);
+  if (!resolved.maskPrivateFamilyEvents && !isAccessControlled(config.access, CALENDARS)) return undefined;
+  const found = await resolveEventCalendar(resolved, eventId);
   if (found.privateSharedEvent) return { error: "Private shared events can be changed by their owner." };
   if (found.error) return { error: `Access check failed: could not determine the calendar of this event. ${found.error}` };
   if (!found.key) {
@@ -1348,7 +1383,7 @@ export function resolveConfig(config: {
   [transferContext]?: TransferContext;
   personalCalendarNames?: string[];
   familyCalendarNames?: string[];
-  maskPrivateFamilyEvents?: boolean;
+  maskPrivateFamilyEvents?: boolean | string;
 }): OutlookCalendarConfig {
   const parseNames = (values: string[] | undefined, key: string): string[] => {
     if (Array.isArray(values)) return values.map(n => n.trim().toLowerCase()).filter(Boolean);
@@ -1368,7 +1403,7 @@ export function resolveConfig(config: {
     mailSignature: config.mailSignature,
     attachmentSaveDirectory: config.attachmentSaveDirectory,
     transferContext: config[transferContext],
-    maskPrivateFamilyEvents: config.maskPrivateFamilyEvents,
+    maskPrivateFamilyEvents: config.maskPrivateFamilyEvents === "false" ? false : Boolean(config.maskPrivateFamilyEvents),
     personalCalendarNames: parseNames(
       config.personalCalendarNames,
       "M365_PERSONAL_CALENDAR_NAMES",

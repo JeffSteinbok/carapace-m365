@@ -13,12 +13,13 @@ export const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, des
 export function optionalTool<N extends string, T extends TObject>(
   name: N, label: string, description: string, scopes: readonly M365Feature[], parameters: T,
   execute: (params: Static<T>, token: () => Promise<string>, config: OutlookCalendarConfig) => Promise<unknown>,
+  policy: { workOnly?: boolean; calendar?: "read" | "write"; cancellation?: boolean } = {},
 ) {
   return {
-    name, label, description, scopes, parameters,
+    name, label, description, scopes, parameters, policy,
     run(params: unknown, config: OutlookCalendarConfig) {
       if (!Value.Check(parameters, params)) throw new Error("Missing or invalid tool arguments. Check the tool schema.");
-      return execute(params, () => getGraphAccessToken(config, scopes), config);
+      return execute(params, () => getGraphAccessToken(config, scopes, policy.workOnly), config);
     },
   };
 }

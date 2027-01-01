@@ -17,6 +17,7 @@ export {
   getDisallowedGraphScopes,
   inferM365FeaturesFromScopes,
   isM365FeatureEnabled,
+  isWorkTenant,
   normalizeGraphScopeNames,
   normalizeM365Features,
   parseM365Features,
@@ -62,9 +63,11 @@ export interface GraphTokenManagerOptions {
 export interface AccessToken {
   accessToken: string;
   expiresAt: number;
+  workTenant?: true;
 }
 
 interface TokenResponse {
+  work_tenant?: unknown;
   scope?: unknown;
   access_token?: string;
   expires_in?: number;
@@ -321,7 +324,9 @@ export class GraphTokenManager {
       body: JSON.stringify({ scopes }),
     });
     const parsed = parseTokenResponse(response, "Microsoft 365 token broker", scopes);
-    return this.toCachedToken(parsed);
+    const token = this.toCachedToken(parsed);
+    if (parsed.work_tenant === true) token.workTenant = true;
+    return token;
   }
 
   private async refreshDirectly(scopes: string[]): Promise<AccessToken> {

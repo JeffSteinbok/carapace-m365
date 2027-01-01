@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import {
   getDisallowedGraphScopes,
   isM365FeatureEnabled,
+  isWorkTenant,
   GrantError,
   GraphTokenManager,
   type AccessToken,
@@ -76,6 +77,7 @@ async function handleTokenRequest(
     tokenSource: TokenSource;
     secret: string;
     features: ServiceConfig["features"];
+    tenant?: string;
     forbiddenStatus?: number;
   },
 ): Promise<void> {
@@ -122,6 +124,7 @@ async function handleTokenRequest(
       access_token: token.accessToken,
       token_type: "Bearer",
       scope: scopes.join(" "),
+      ...(isWorkTenant(options.tenant) ? { work_tenant: true } : {}),
       expires_in: Math.max(1, Math.floor((token.expiresAt - Date.now()) / 1000)),
     });
   } catch (error) {
@@ -142,7 +145,7 @@ interface ServerOptions {
   config: Pick<
     ServiceConfig,
     "tokenPath" | "tokenBrokerSecret" | "webhookPath" | "features"
-  >;
+  > & { tenant?: string };
   tokenSource: TokenSource;
   graph?: GraphClient;
   clientState?: string;
@@ -185,6 +188,7 @@ export function createServiceServer(options: ServerOptions, accounts?: readonly 
         tokenSource: broker.tokenSource,
         secret: broker.config.tokenBrokerSecret,
         features: broker.config.features,
+        tenant: broker.config.tenant,
         forbiddenStatus: accounts && url.pathname !== options.config.tokenPath ? 403 : undefined,
       });
       return;

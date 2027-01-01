@@ -17,6 +17,7 @@ import {
   graphId,
   graphError,
   isM365FeatureEnabled,
+  isWorkTenant,
   type GraphTokenManagerOptions,
 } from "@carapace/m365-graph-auth";
 import { DEFAULT_DIRECT_TOKEN_STATE_PATH, DirectTokenStateStore } from "./direct-token-state.js";
@@ -183,11 +184,13 @@ function getTokenManager(config: OutlookCalendarConfig): GraphTokenManager {
 export async function getGraphAccessToken(
   config: OutlookCalendarConfig,
   scopes: readonly string[],
+  workOnly = false,
 ): Promise<string> {
   if (getDisallowedGraphScopes(scopes, config.features).length) {
     throw new Error("Requested access is disabled for this Microsoft 365 account");
   }
   if (!config.tokenBrokerUrl) {
+    if (workOnly && !isWorkTenant(config.tenant)) throw new Error("A work tenant is required");
     checkMicrosoftApp(config.tenant, config.clientId);
     if (config.tenant.toLowerCase() !== "consumers" && resolve(config.directTokenStatePath) === DEFAULT_DIRECT_TOKEN_STATE_PATH) {
       throw new Error("Set a separate directTokenStatePath for this Microsoft tenant");
@@ -195,7 +198,13 @@ export async function getGraphAccessToken(
   }
   const configError = getAuthConfigError(config);
   if (configError) throw new Error(configError);
-  return getTokenManager(config).getAccessToken(scopes);
+  const manager = getTokenManager(config);
+  if (!workOnly || !config.tokenBrokerUrl) return manager.getAccessToken(scopes);
+  const token = await manager.getToken(scopes);
+  if (!token.workTenant) {
+    throw new Error("The broker did not confirm a work tenant. Check the selected account and broker version.");
+  }
+  return token.accessToken;
 }
 
 export function invalidateGraphToken(token: string): void {
@@ -361,7 +370,7 @@ export async function resolveTaskList(
 // Helpers
 // ---------------------------------------------------------------------------
 
-function shareableSensitivity(value: unknown): boolean {
+export function shareableSensitivity(value: unknown): boolean {
   return typeof value === "string" && ["normal", "personal", "confidential"].includes(value.toLowerCase());
 }
 
@@ -419,6 +428,15 @@ function calendarSearchNames(config: OutlookCalendarConfig, key: string): string
   return [...extraNames, ...CALENDAR_DEFAULTS[key]];
 }
 
+export async function scopedCalendarPath(token: string, config: OutlookCalendarConfig, key: "personal" | "family") {
+  const map = await calendarMap(token);
+  const resolveKey = (name: string) => calendarSearchNames(config, name).map(n => map[n]).find(Boolean);
+  const selected = resolveKey(key);
+  if (!selected || selected === resolveKey(key === "family" ? "personal" : "family")) {
+    throw new Error("Calendar missing or ambiguous. Check the configured calendar names.");
+  }
+  return "/me/calendars/" + graphId(selected);
+}
 
 // ---------------------------------------------------------------------------
 // Unified config (superset of mail + calendar configs)
@@ -823,11 +841,11 @@ export interface QueryEventsParams {
 }
 
 /** Calendar timezone used when interpreting and returning query results. */
-const QUERY_TIMEZONE = "America/Los_Angeles";
+export const QUERY_TIMEZONE = "America/Los_Angeles";
 
 const queryOffset = new Intl.DateTimeFormat("en-US", { timeZone: QUERY_TIMEZONE, timeZoneName: "longOffset" });
 
-function queryMidnight(date: string): string {
+export function queryMidnight(date: string): string {
   // 08:00 UTC is midnight or 01:00 Pacific, before any DST change that day.
   const offset = queryOffset.formatToParts(new Date(`${date}T08:00:00Z`))
     .find(part => part.type === "timeZoneName")!.value.slice(3);
@@ -840,13 +858,13 @@ function todayLocalDate(): string {
 }
 
 /** Shift a YYYY-MM-DD date string by N days without timezone drift. */
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   const dt = new Date(`${date}T00:00:00Z`);
   dt.setUTCDate(dt.getUTCDate() + days);
   return dt.toISOString().split("T")[0];
 }
 
-function validQueryDate(value: string): boolean {
+export function validQueryDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && addDays(value, 0) === value;
 }
 

@@ -343,3 +343,60 @@ it.each([202, 503, 200])("submits one bodyless draft send and handles HTTP %s wi
     .toMatchObject({ error: expect.stringMatching(/already attempted/) });
   expect(wire).toHaveBeenCalledTimes(9);
 });
+
+const check = "m365_mail_check_reply";
+const sent = {
+  id: "m/=", conversationId: "c'1", isDraft: false, from: recipient("me@example.org"),
+  toRecipients: [recipient("Other@example.org")], ccRecipients: [], bccRecipients: [],
+  sentDateTime: "2027-01-01T16:00:00Z", internetMessageId: "<original@example.org>",
+  flag: { flagStatus: "flagged", dueDateTime: { dateTime: "2027-01-02T00:00:00", timeZone: "Pacific Standard Time" } },
+};
+const reply = {
+  id: "r", conversationId: sent.conversationId, isDraft: false, from: recipient("other@example.org"),
+  sentDateTime: "2027-01-01T09:00:00-08:00",
+  internetMessageHeaders: [{ name: "In-Reply-To", value: sent.internetMessageId }],
+};
+
+it("checks a dated sent message at reminder time across pages without sending or exposing the thread", async () => {
+  const wire = mockHttpsSeq(grant("Mail.Read"), json(sent), page([sent, { ...reply, id: "draft", isDraft: true }], next("/me/messages")),
+    page([{ ...reply, body: "private" }]));
+  const result = await cli(profile(["Mail.Read"], [check]), "m365-mail-check-reply", sent.id);
+  expect(result).toEqual({ message_id: sent.id, reply_status: "replied", due: sent.flag.dueDateTime });
+  expect(payload(wire, 0)).toEqual({ scopes: ["Mail.Read"] });
+  expect(wire.mock.calls[1][0]).toContain("/me/mailFolders/sentitems/messages/m%2F%3D?");
+  expect(new URL(String(wire.mock.calls[2][0])).searchParams.get("$filter")).toBe("conversationId eq 'c''1'");
+  expect(wire.mock.calls.slice(1).map(([, opts]) => opts.method)).toEqual(["GET", "GET", "GET"]);
+});
+
+it.each([
+  [page([sent, { ...reply, isDraft: true }, { ...reply, from: sent.from }]), "no_reply"],
+  [page([sent, { ...reply, internetMessageHeaders: [{ name: "References", value: "<different@example.org>" }] }]), "no_reply"],
+  [page([sent, { ...reply, internetMessageHeaders: [] }]), "unknown"],
+  [page([sent, { ...reply, conversationId: "other" }]), "unknown"],
+  [page([sent, { ...reply, from: undefined }]), "unknown"],
+  [page([]), "unknown"],
+  [page([sent], next("/me/contacts")), "unknown"],
+  [page([sent, ...Array.from({ length: 1000 }, (_, i) => ({ ...reply, id: String(i) }))]), "unknown"],
+  [json({ error: "private" }, 403), "unknown"],
+] as const)("declares no reply only on complete evidence (case %#)", async (response, status) => {
+  const wire = mockHttpsSeq(grant("Mail.Read"), json(sent), response);
+  const tool = registered(profile(["Mail.ReadWrite"], [check]))[check];
+  const result = (await tool.execute("id", { message_id: sent.id })).details;
+  expect(result).toMatchObject({ reply_status: status });
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(wire).toHaveBeenCalledTimes(3);
+});
+
+it("keeps phone access separate from contact search and ignores phone fields on the original tool", async () => {
+  const phone = "m365_contacts_lookup_phone";
+  const account = profile(["Contacts.Read"], [search]);
+  const tools = registered(account);
+  const row = { id: "1", displayName: "Pat", emailAddresses: [], mobilePhone: "555-0110", homePhones: ["555-0100"] };
+  const wire = mockHttpsSeq(grant("Contacts.Read"), page([row]), page([], next("/me/contacts")), page([row]));
+  expect(tools[phone]).toBeUndefined();
+  expect(JSON.stringify(await tools[search].execute("id", { query: "Pat" }))).not.toContain("555");
+  expect(wire.mock.calls[1][0]).not.toContain("Phone");
+  const result = await registered({ ...account, optionalTools: [phone] })[phone].execute("id", { query: "5550100" });
+  expect(result.details).toMatchObject({ contacts: [{ phones: ["555-0110", "555-0100"] }] });
+  expect(wire).toHaveBeenCalledTimes(4);
+});

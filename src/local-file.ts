@@ -18,6 +18,7 @@ interface Account {
   localTransfers?: TransferRoots;
   attachmentSaveDirectory?: string;
   directTokenStatePath?: string;
+  signatureFile?: string;
 }
 export interface TransferContext {
   account: string;
@@ -147,6 +148,9 @@ export async function checkIsolation(accounts: Account[], workspace?: string, wo
     await add(destination, false);
     let matches = 0;
     for (const account of accounts) {
+      // The agent downloading a file may have a different workspace from
+      // the agent that will later use this canonical signature path.
+      if (account.signatureFile && contains(destination, account.signatureFile)) throw denied();
       const other = account.localTransfers?.downloadRoot;
       if (other && !isAbsolute(other) && overlaps(destination, relativeFile(base, other))) matches++;
     }
@@ -212,6 +216,36 @@ async function openSource(root: string, input: string, maxBytes: number, private
   } catch (error) {
     await file.close();
     throw error;
+  }
+}
+
+// Only the selected account's owner configuration can supply this path.
+// Check all accounts' storage, even when the current agent has no file tools.
+export async function readMailSignature(path: string, context?: TransferContext): Promise<string> {
+  try {
+    if (!context || !isAbsolute(path) || resolve(path) !== path) throw denied();
+    const parent = dirname(path);
+    await checkRoot(parent);
+    const excluded = [
+      context.workspace, stateDirectory(), process.env.OPENCLAW_CONFIG_PATH, process.env.M365_MAIL_STORE_PATH,
+      ...context.accounts.flatMap(account => [
+        account.attachmentSaveDirectory, account.directTokenStatePath, ...(account.reportDirectories ?? []),
+        ...Object.values(account.localTransfers ?? {}).filter(isAbsolute),
+      ]),
+    ];
+    for (const root of new Set(excluded)) {
+      if (root && (contains(resolve(root), path) || contains(await canonicalIfPresent(root), path))) throw denied();
+    }
+    const source = await openSource(parent, basename(path), 64 * 1024, true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await source.read());
+      if (!text.trim() || text.includes("\0")) throw denied();
+      return text;
+    } finally {
+      await source.close();
+    }
+  } catch {
+    throw new Error("Cannot read the configured mail signature. Check its location, permissions, size and UTF-8 content.");
   }
 }
 

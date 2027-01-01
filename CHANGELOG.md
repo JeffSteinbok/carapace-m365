@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add optional [per-account signatures](docs/CONFIGURATION.md#mail-signatures)
+  for new messages, replies and drafts. Use inline text, HTML or a private
+  file and override or skip the signature on individual messages (#72).
+
 ## 2.0.5 (2026-12-17)
 
 - Fix CLI argument parsing so `m365-mail-list-inbox inbox 3 --json` accepts

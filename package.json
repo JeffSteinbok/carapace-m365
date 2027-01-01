@@ -62,8 +62,9 @@
     }
   },
   "dependencies": {
+    "@sinclair/typebox": "^0.34.52",
     "carapace-plugin-sdk": "^3.4.0",
-    "@sinclair/typebox": "^0.34.52"
+    "parse5": "^8.1.1"
   },
   "repository": {
     "type": "git",

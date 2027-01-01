@@ -9,7 +9,7 @@ import { resolveConfig } from "../src/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkIsolation, issueReference, MAIL_FILE_LIMIT, MAIL_REQUEST_LIMIT, MAIL_TOTAL_LIMIT,
-  ONEDRIVE_SIMPLE_UPLOAD_LIMIT, prepareLocalDownload, readApprovedFiles, type TransferContext,
+  ONEDRIVE_SIMPLE_UPLOAD_LIMIT, prepareLocalDownload, readApprovedFiles, readMailSignature, type TransferContext,
 } from "../src/local-file.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -52,6 +52,66 @@ function issue(file: string, data: string | Buffer = "approved") {
   return issueReference({ agent: "test", account: "default", root: sendRoot, approvalDirectory,
     action: "send", destination: destination(), file });
 }
+
+describe("mail signature files", () => {
+  const error = "Cannot read the configured mail signature";
+
+  it("reads only a bounded, nonempty regular UTF-8 file with a canonical absolute path", async () => {
+    const file = join(outside, "signature.txt");
+    const alias = join(scratch, "alias");
+    symlinkSync(outside, alias, "dir");
+    writeFileSync(file, "Sam ✓", { mode: 0o600 });
+    await expect(readMailSignature(file, context)).resolves.toBe("Sam ✓");
+    for (const path of ["signature.txt", outside, join(outside, "missing"), join(alias, "signature.txt"),
+      outside + "/../Outside/signature.txt"]) {
+      await expect(readMailSignature(path, context)).rejects.toThrow(error);
+    }
+    const linked = join(outside, "link.txt");
+    symlinkSync(file, linked);
+    await expect(readMailSignature(linked, context)).rejects.toThrow(error);
+    linkSync(file, join(outside, "copy.txt"));
+    await expect(readMailSignature(file, context)).rejects.toThrow(error);
+    rmSync(join(outside, "copy.txt"));
+    for (const data of ["   ", "Sam\0", Buffer.from([0xff]), Buffer.alloc(65537, 65)]) {
+      writeFileSync(file, data);
+      await expect(readMailSignature(file, context)).rejects.toThrow(error);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("requires owner-only files and directories", async () => {
+    const file = join(outside, "signature.txt");
+    writeFileSync(file, "Private");
+    chmodSync(file, 0o644);
+    await expect(readMailSignature(file, context)).rejects.toThrow(error);
+    chmodSync(file, 0o600);
+    chmodSync(outside, 0o755);
+    await expect(readMailSignature(file, context)).rejects.toThrow(error);
+  });
+
+  it("excludes all accounts' transfer, report, workspace, credential and attachment paths including aliases", async () => {
+    const file = join(outside, "signature.txt");
+    writeFileSync(file, "Private", { mode: 0o600 });
+    const alias = join(scratch, "alias");
+    symlinkSync(outside, alias, "dir");
+    for (const sibling of [
+      { localTransfers: { downloadRoot: outside } }, { localTransfers: { approvalDirectory: outside } },
+      { reportDirectories: [outside] }, { attachmentSaveDirectory: alias }, { directTokenStatePath: file },
+    ]) {
+      await expect(readMailSignature(file, { ...context, accounts: [...context.accounts, sibling] })).rejects.toThrow(error);
+    }
+    await expect(readMailSignature(file, { ...context, workspace: alias })).rejects.toThrow(error);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", file);
+    await expect(readMailSignature(file, context)).rejects.toThrow(error);
+  });
+
+  it("blocks workspace-relative downloads into a sibling account's signature directory", async () => {
+    const root = join(workspace, "Downloads");
+    mkdirSync(root, { mode: 0o700 });
+    const roots = { downloadRoot: "Downloads" };
+    const accounts = [{ localTransfers: roots }, { signatureFile: join(root, "signature.txt") }];
+    await expect(prepareLocalDownload("signature.txt", { ...context, roots, accounts })).rejects.toThrow();
+  });
+});
 
 describe("transfer isolation", () => {
   it("rejects shared, nested, hidden, aliased, state, workspace and token roots", async () => {

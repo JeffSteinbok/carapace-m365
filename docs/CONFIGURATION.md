@@ -12,9 +12,40 @@
 | `features` | `M365_FEATURES`, then `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Enabled tool capabilities; use the same list in the broker |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
+| `mailSignature` | `M365_MAIL_SIGNATURE` (CLI JSON) | Optional [account signature](#mail-signatures) |
 | `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
 | `localTransfers` | Off | [Per-account local file permissions](#local-file-transfers) |
 | `access` | — | Optional per-calendar read/write access control (see below) |
+
+## Mail signatures
+
+Set `mailSignature` in the plugin configuration for the default mailbox or
+inside an individual `accounts.<id>` entry. Mapped accounts never inherit
+the default mailbox's signature. Omit the setting to leave a mailbox unsigned.
+Choose one source per mailbox.
+
+| Source | Example setting |
+|---|---|
+| Text | `"mailSignature": { "text": "Sam Lee\nCustomer support" }` |
+| HTML fragment | `"mailSignature": { "html": "<strong>Sam Lee</strong><br>Customer support" }` |
+| Private UTF-8 file | `"mailSignature": { "file": "/srv/signatures/sam.html", "contentType": "html" }` |
+
+File content defaults to text regardless of extension. The gateway reads the
+file each time the signature is needed. Use a canonical absolute path to a
+nonempty regular file of at most 64 KiB. Keep the file and its directory
+private to the gateway user (Unix modes `0600` and `0700`, or equivalent
+private ACLs on Windows). Use visible names, with no symlinks or hard links.
+Keep all ancestors under operator control. Store signatures outside agent
+workspaces, host state, credentials, report directories, local transfer roots
+and Outlook attachment directories for **all** accounts. A file error stops
+the operation before authentication or draft creation. Tools cannot select a
+file path.
+
+Use only content intended for recipients. HTML is included as supplied.
+For the standalone CLI, set `M365_MAIL_SIGNATURE` to the JSON object itself,
+for example `export M365_MAIL_SIGNATURE='{"text":"Sam Lee"}'`. See
+[per-message controls](TOOLS.md#mail-signatures) to override or skip it.
+No additional Graph permissions are required.
 
 ## Calendar deletion and attachment storage
 

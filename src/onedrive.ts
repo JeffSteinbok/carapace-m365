@@ -192,7 +192,7 @@ function policyPath(value: string): string {
   return normalizeDrivePath(decoded.normalize("NFC")).toLowerCase();
 }
 
-function deniedPaths(config: OutlookConfig): string[] {
+export function deniedPaths(config: Pick<OutlookConfig, "oneDriveDeniedPaths">): string[] {
   let paths: unknown = config.oneDriveDeniedPaths;
   if (paths === undefined) return [];
   // Standalone CLI configuration arrives as strings. Only accept a JSON array.

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { deriveAllowedGraphScopes, parseM365Features } from "@carapace/m365-graph-auth";
 import { assertAlias, validateAccounts, type Account, type Accounts } from "./accounts.js";
+import { deniedPaths } from "./onedrive.js";
 import { operationGrant, TOOL_REQUIRED_FEATURE } from "./policy.js";
 
 type Legacy = Omit<Account, "agents" | "features"> & {
@@ -58,13 +59,15 @@ function convert(account: Legacy, agents: string[], alias: string, primary: bool
 
 function available(account: Account | undefined, agent: string) {
   if (!account) return [];
+  const exclusions = deniedPaths(account);
+  const driveRootDenied = exclusions.includes("");
   return names.filter(name => {
     if (!operationGrant(account, agent, name, "plugin")) return false;
     if (name === "m365_mail_save_attachments") return !!account.attachmentSaveDirectory;
+    if (driveRootDenied && name.startsWith("m365_files_")) return false;
     if (name === "m365_files_download") return !!account.localTransfers?.downloadRoot;
     if (name === "m365_files_upload" && (!account.localTransfers?.uploadRoot || !account.localTransfers.approvalDirectory)) return false;
-    if (TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE] === "Files.ReadWrite" &&
-        account.oneDriveDeniedPaths?.length) return false;
+    if (TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE] === "Files.ReadWrite" && exclusions.length) return false;
     if (["m365_calendars_delete_event", "m365_calendars_cancel"].includes(name) && !account.allowCalendarDeletion) return false;
     if (name.startsWith("m365_calendars_")) {
       const read = ["fetch", "query_events", "instances", "free_busy"].some(op => name === "m365_calendars_" + op);

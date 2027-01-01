@@ -256,6 +256,10 @@ it("isolates a private operator profile across broker, OAuth, Graph and no-reque
     expect(write.stdout).toContain("503");
     const refused = call([...inbox, "--account=alpha"], [[403, {}]]);
     expect(refused.wire.map(row => row.url)).toEqual([a.tokenBrokerUrl]);
+    save({ alpha: { ...a, oneDriveDeniedPaths: ["%252F"] }, beta: b });
+    const denied = call(["m365-files-list", "--account=alpha"]);
+    expect(denied.wire).toEqual([]);
+    expect(JSON.parse(denied.stdout).error).toMatch(/denied by path policy/);
     save({ alpha: { ...a, agents: { main: ["*"] } } });
     const forged = call(inbox);
     expect(forged.wire).toEqual([]);

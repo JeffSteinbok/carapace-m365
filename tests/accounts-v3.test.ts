@@ -90,6 +90,45 @@ it("denies ambiguity, overrides, stale grants, disabled tools and sender failure
   expect(wire).not.toHaveBeenCalled();
 });
 
+it("rejects cached sends when live plugin authority disappears, even with a matching cached config", async () => {
+  const config = { accounts: { alpha: { ...broker(), features: ["Mail.Send"], agents: { shared: ["*"] } } } };
+  const entries = { m365: { enabled: true, config: structuredClone(config) } };
+  const active = { plugins: { entries, allow: ["m365"] } };
+  let runtime: unknown = active;
+  const getRuntimeConfig = vi.fn(() => runtime);
+  const factory = register(config).m365_mail_send;
+  const send = factory({ ...shared, runtimeConfig: active, getRuntimeConfig })!;
+  const message = { to: "user@example.invalid", subject: "Test", body: "Fixture" };
+  const wire = mockHttpsSeq(grant("Mail.Send"), json({}, 202));
+  for (const revoked of [
+    undefined, null, {}, { plugins: {} }, { plugins: { enabled: false } },
+    { plugins: { enabled: false, entries } }, { plugins: { entries: {} } },
+    { plugins: { entries: { m365: { ...entries.m365, enabled: false } } } },
+    { plugins: { entries: { m365: { config: { accounts: {} } } } } },
+    { plugins: { entries, deny: ["M365"] } }, { plugins: { entries, allow: ["other"] } },
+  ]) {
+    runtime = revoked;
+    expect(await execute(send, message)).toMatchObject({ error: expect.stringMatching(/permissions changed/) });
+    expect(wire).not.toHaveBeenCalled();
+  }
+  getRuntimeConfig.mockImplementationOnce(() => { throw new Error("Config unavailable"); });
+  expect(await execute(send, message)).toHaveProperty("error");
+  for (const key of ["runtimeConfig", "config"] as const) {
+    const host: HostToolContext = { ...shared, [key]: active };
+    const cached = factory(host)!;
+    host[key] = undefined;
+    expect(await execute(cached, message)).toHaveProperty("error");
+  }
+  expect(wire).not.toHaveBeenCalled();
+  runtime = active;
+  getRuntimeConfig.mockClear();
+  expect(await execute(send, message)).toMatchObject({ accepted: true });
+  expect(getRuntimeConfig).toHaveBeenCalledTimes(1);
+  expect(wire.mock.calls.map(([url]) => url)).toEqual([
+    config.accounts.alpha.tokenBrokerUrl, "https://graph.microsoft.com/v1.0/me/sendMail",
+  ]);
+});
+
 it("allows the only writable account for an authorized sender and never retries an uncertain write", async () => {
   const config = example();
   const tool = register(config)[create]({ ...shared, requesterSenderId: "trusted", senderIsOwner: true })!;

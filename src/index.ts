@@ -1013,6 +1013,32 @@ const createBaseEntry = definePlugin({
 
 type Routing = { accounts: Accounts; mode: Mode; showAlias?: boolean };
 
+type RuntimeConfig = {
+  plugins?: {
+    enabled?: boolean;
+    allow?: string[];
+    deny?: string[];
+    entries?: { m365?: { enabled?: boolean; config?: unknown } };
+  };
+};
+
+function runtimeReader(host: HostToolContext) {
+  // Never fall back to an older snapshot if the live source disappears.
+  if (host.getRuntimeConfig) return () => host.getRuntimeConfig?.();
+  if (host.runtimeConfig !== undefined) return () => host.runtimeConfig;
+  // Some hosts only supply sender groups in config.
+  if (host.config && typeof host.config === "object" && "plugins" in host.config) return () => host.config;
+}
+
+function runtimeAllows(root: unknown, snapshot: unknown): boolean {
+  const plugins = (root as RuntimeConfig | undefined)?.plugins;
+  const current = plugins?.entries?.m365;
+  if (!plugins || !current || plugins.enabled === false || current.enabled === false) return false;
+  const isM365 = (id: string) => id.trim().toLowerCase() === "m365";
+  if (plugins.deny?.some(isM365) || (plugins.allow?.length && !plugins.allow.some(isM365))) return false;
+  return isDeepStrictEqual(snapshot, current.config);
+}
+
 function withAccount(tool: PluginTool, aliases: string[], cli: boolean): PluginTool {
   const base = tool.parameters as TObject;
   const description = "Select an eligible account" + (cli ? " with --account" : "") + ": " + aliases.join(", ");
@@ -1068,25 +1094,25 @@ function makeEntry(cli: boolean): PluginEntry {
               if (!host || !agentId || !isDeepStrictEqual(snapshot, api.pluginConfig)) return null;
               const aliases = eligible(accounts, agentId, name, mode).map(choice => choice.alias);
               if (!aliases.length) return null;
-              const bound = { ...host, agentId, getRuntimeConfig: host.getRuntimeConfig?.bind(host) };
+              const bound = { ...host, agentId };
+              const readRuntime = runtimeReader(host);
               const tool: PluginTool = Reflect.apply(target, receiver, [bound]);
               return {
                 ...withAccount(tool, aliases, false),
                 async execute(...args) {
                   const stale = () => formatResult({ error: "Microsoft 365 permissions changed. Reload tools." });
                   if (!isDeepStrictEqual(snapshot, api.pluginConfig)) return stale();
-                  if (bound.getRuntimeConfig) {
-                    try {
-                      const root = bound.getRuntimeConfig() as {
-                        plugins?: { entries?: { m365?: { enabled?: boolean; config?: unknown } } };
-                      };
-                      if (root?.plugins?.entries) {
-                        const current = root.plugins.entries.m365;
-                        if (!current || current.enabled === false || !isDeepStrictEqual(snapshot, current.config)) return stale();
-                      }
-                    } catch { return stale(); }
-                  }
-                  return tool.execute(...args);
+                  if (!readRuntime) return tool.execute(...args);
+                  let runtimeConfig: unknown;
+                  try {
+                    runtimeConfig = readRuntime();
+                    if (!runtimeAllows(runtimeConfig, snapshot)) return stale();
+                  } catch { return stale(); }
+                  // Resolve sender groups from the same checked snapshot, without a second host read.
+                  const checked: PluginTool = Reflect.apply(target, receiver, [
+                    { ...bound, runtimeConfig, getRuntimeConfig: undefined },
+                  ]);
+                  return checked.execute(...args);
                 },
               } satisfies PluginTool;
             },

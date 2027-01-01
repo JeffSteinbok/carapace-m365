@@ -40,6 +40,33 @@ it("flags a separately proposed expansion and permission reductions, including r
   expect(report.rows.find(row => row.alias === "sam" && row.agent === "sam")!.removed).toContain("m365_mail_read");
 });
 
+function driveDelta(before: string[], after: string[], extra = {}) {
+  const account = { tokenBrokerUrl: "https://broker.invalid/token", tokenBrokerSecret: "fixture",
+    features: ["Files.Read"], ...extra };
+  const legacy = { ...account, defaultAgents: ["reader"], oneDriveDeniedPaths: before };
+  const alex = { ...account, agents: { reader: account.features }, oneDriveDeniedPaths: after };
+  return migrationReport(legacy, "alex", { accounts: { alex } }).rows[0];
+}
+
+const reads = ["m365_files_list", "m365_files_metadata", "m365_files_read", "m365_files_search"];
+it.each(["/", "", "  ", " // ", "\\", "%2F", "%255C", "%252f"])(
+  "counts all four OneDrive reads when adding or removing a root exclusion (%j)", root => {
+    expect(driveDelta([root], [])).toMatchObject({ before: [], after: reads, added: reads, removed: [] });
+    expect(driveDelta([], [root])).toMatchObject({ before: reads, after: [], added: [], removed: reads });
+    expect(driveDelta(["/"], ["Private", root])).toMatchObject({ before: [], after: [], added: [], removed: [] });
+  },
+);
+
+it("keeps reads outside a narrower exclusion but blocks writes until all exclusions are gone", () => {
+  const extra = { features: ["Files.ReadWrite", "Mail.Send"], localTransfers: { downloadRoot: "downloads" },
+    optionalTools: ["m365_files_versions", "m365_files_sharing"] };
+  const allReads = [...reads, "m365_files_download", ...extra.optionalTools].sort();
+  const narrow = ["%2FPrivate%2F"];
+  expect(driveDelta(["/"], narrow, extra)).toMatchObject({ before: ["m365_mail_forward", "m365_mail_reply", "m365_mail_send"], added: allReads, removed: [] });
+  expect(driveDelta(narrow, ["/"], extra)).toMatchObject({ after: ["m365_mail_forward", "m365_mail_reply", "m365_mail_send"], added: [], removed: allReads });
+  expect(driveDelta(narrow, [], extra).added).toEqual(["m365_files_create_folder", "m365_files_delete", "m365_files_move"]);
+});
+
 it("requires an inventory for unbounded access, rejects ambiguous routes and redacts direct seeds", () => {
   const direct = { features: ["Mail.Read"], directTokenStatePath: "/private/fixture.json",
     clientSecret: "synthetic-client-secret", refreshToken: "synthetic-refresh" };

@@ -345,6 +345,7 @@ Choose the narrowest delegated permission that supports the desired operation.
 
 | Feature | Desired capability | Minimum Microsoft Graph delegated permission |
 |---|---|---|
+| `Contacts.Read` | Search the default Outlook contacts folder | `Contacts.Read` |
 | `Mail.Read` | List, search, read mail; download attachments; inbox webhook | `Mail.Read` |
 | `Mail.ReadWrite` | Save drafts, move, flag, delete or read messages | `Mail.ReadWrite` |
 | `Mail.Send` | Send, reply, or forward mail | `Mail.Send` |
@@ -366,11 +367,11 @@ meeting creation remain default-account only. Mailbox settings grants
 extend beyond Inbox rules. Local sender and approval checks, calendar
 ACLs and file restrictions remain separate from OAuth consent.
 
-Permissions are enforced in three independent layers:
+Three independent layers enforce permissions.
 
-1. the plugin registers only tools enabled by its configured `features`;
-2. the broker rejects scopes outside its own `M365_FEATURES` allowlist before
-   contacting Microsoft;
+1. The plugin checks each account's `features` and any required `optionalTools` entries.
+2. The broker rejects scopes outside its own `M365_FEATURES` allowlist before
+   contacting Microsoft.
 3. Microsoft issues tokens only for delegated scopes actually consented by the
    signed-in account.
 
@@ -415,7 +416,12 @@ variables, defaults and examples.
 
 ## Tools
 
-The [tool reference](docs/TOOLS.md) lists all 45 tools and their requirements.
+The [tool reference](docs/TOOLS.md) lists all 56 tools and their requirements.
+[Optional tools](docs/TOOLS.md#optional-mail-contacts-and-to-do-tools) add
+contact search, cross-folder conversations, dated follow-ups, linked tasks,
+checklists and reviewed draft editing and submission. Each needs a separate
+[account opt-in](docs/CONFIGURATION.md#optional-tools). Existing accounts
+keep their current tool set.
 The generated CLI replaces underscores in tool names with hyphens.
 
 For human review, use [`m365_mail_save_reply_draft` or `m365_mail_save_reply_all_draft`](docs/TOOLS.md#threaded-reply-drafts)

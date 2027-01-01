@@ -86,7 +86,7 @@ function httpPostJson(url: string, token: string, body: string): Promise<{ statu
   return httpRequest("POST", url, token, body);
 }
 
-async function httpRequest(
+export async function httpRequest(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   url: string,
   token: string,
@@ -215,14 +215,14 @@ function parseGraphJson<T = unknown>(data: string): T {
   return result;
 }
 
-async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}, maxResponseBytes?: number): Promise<unknown> {
+export async function graphGet(token: string, path: string, extraHeaders: Record<string, string> = {}, maxResponseBytes?: number): Promise<unknown> {
   const res = await httpGet(`${GRAPH_BASE}${path}`, token, extraHeaders, maxResponseBytes);
   return parseGraphJson(res.data);
 }
 
 type GraphRow = Record<string, unknown>;
 
-async function readCollection(token: string, initial: string, resource: string, options: {
+export async function readCollection(token: string, initial: string, resource: string, options: {
   headers?: Record<string, string>;
   limit?: number;
   matches?: (row: GraphRow) => boolean;
@@ -275,23 +275,23 @@ async function calendarMap(token: string) {
   return map;
 }
 
-async function graphPost(token: string, path: string, body: unknown): Promise<unknown> {
+export async function graphPost(token: string, path: string, body: unknown): Promise<unknown> {
   const bodyStr = JSON.stringify(body);
   const res = await httpPostJson(`${GRAPH_BASE}${path}`, token, bodyStr);
   if (!res.data || res.data.trim() === "") return { success: true };
   return parseGraphJson(res.data);
 }
 
-async function graphPatch(token: string, path: string, body: unknown): Promise<unknown> {
+export async function graphPatch(token: string, path: string, body: unknown, headers?: Record<string, string>): Promise<unknown> {
   const bodyStr = JSON.stringify(body);
-  const { data } = await httpRequest("PATCH", `${GRAPH_BASE}${path}`, token, bodyStr);
+  const { data } = await httpRequest("PATCH", `${GRAPH_BASE}${path}`, token, bodyStr, headers);
   if (!data || data.trim() === "") return { success: true };
   return parseGraphJson(data);
 }
 
 function esc(s: string): string { return s.replace(/'/g, "''"); }
 
-function formatMessage(m: Record<string, unknown>, includeBody = false): Record<string, unknown> {
+export function formatMessage(m: Record<string, unknown>, includeBody = false): Record<string, unknown> {
   const from = (m.from as Record<string, Record<string, string>>)?.emailAddress ?? {};
   const result: Record<string, unknown> = {
     id: m.id,
@@ -309,7 +309,7 @@ function stripHtml(input: string): string {
   return input.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function formatTask(task: Record<string, unknown>): Record<string, unknown> {
+export function formatTask(task: Record<string, unknown>): Record<string, unknown> {
   const due = task.dueDateTime as Record<string, string> | undefined;
   const reminder = task.reminderDateTime as Record<string, string> | undefined;
   const body = task.body as Record<string, string> | undefined;
@@ -331,7 +331,7 @@ async function listTaskLists(token: string): Promise<Array<Record<string, unknow
   return (await readCollection(token, "/me/todo/lists?$top=100", "task lists")).rows;
 }
 
-async function resolveTaskList(
+export async function resolveTaskList(
   token: string,
   selector?: string,
 ): Promise<{ id: string; name: string; lists: Array<Record<string, unknown>> }> {
@@ -1271,6 +1271,10 @@ export const saveDraft = withAttachmentLimits<DraftParams>(async (config, params
   return { ok: true, draft_id: res.id, message: `✓ Draft saved: ${params.subject ?? "(no subject)"}` };
 });
 
+export function mailAccepted(description: string) {
+  return { ok: true, accepted: true, delivery: "pending", message: `Graph accepted ${description}. Delivery pending.` };
+}
+
 export const sendMessage = withAttachmentLimits<SendParams>(async (config, params) => {
   if (!params.subject?.trim()) return { error: "subject is required" };
   if (!params.body?.trim()) return { error: "body is required" };
@@ -1303,7 +1307,7 @@ export const sendMessage = withAttachmentLimits<SendParams>(async (config, param
   });
 
   const attNote = params.attachment?.length ? ` (${params.attachment.length} attachment(s))` : "";
-  return { ok: true, message: `✓ Sent to ${toList.join(", ")}: ${params.subject}${attNote}` };
+  return mailAccepted(`mail to ${toList.join(", ")}: ${params.subject}${attNote}`);
 });
 
 interface GraphReplyDraft {
@@ -1385,7 +1389,7 @@ export async function replyToMessage(
     : `/me/messages/${graphId(msgId)}/reply`;
 
   await graphPost(token, endpoint, { comment: content });
-  return { ok: true, message: `✓ Reply sent${params.reply_all ? " (reply-all)" : ""}` };
+  return mailAccepted(params.reply_all ? "reply-all" : "reply");
 }
 
 export async function forwardMessage(
@@ -1410,7 +1414,7 @@ export async function forwardMessage(
   if (params.comment) payload.comment = params.comment;
 
   await graphPost(token, `/me/messages/${graphId(msgId)}/forward`, payload);
-  return { ok: true, message: `✓ Forwarded to ${toList.join(", ")}` };
+  return mailAccepted(`forward to ${toList.join(", ")}`);
 }
 
 export async function moveMessage(

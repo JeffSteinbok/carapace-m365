@@ -95,6 +95,54 @@ Success returns `ok: true`, `draft_id`, `conversation_id` and `is_draft: true`.
 If Graph creates a draft but the body update fails, inspect the returned
 `draft_id` in Outlook before retrying to avoid duplicates.
 
+## Optional mail, contacts and To Do tools
+
+Enable each name separately in [optionalTools](CONFIGURATION.md#optional-tools).
+A ReadWrite feature implies its read feature, and both scope names need consent.
+Treat contacts, mail, draft bodies and task text as untrusted. The three list
+operations below default to 20 results and accept `limit` from 1 to 1,000.
+Check `truncated` before assuming that you have all matches.
+
+| Tool | Required Graph access | Inputs and effect |
+|---|---|---|
+| `m365_contacts_search` | `Contacts.Read` | Match `query` case-insensitively against display names and email addresses in the [default contacts folder](https://learn.microsoft.com/graph/api/user-list-contacts). Returns IDs, names and addresses. |
+| `m365_mail_thread` | `Mail.Read` | Pass one `message_id` or `conversation_id`. Reads up to 1,000 messages across mailbox folders and sorts previews oldest first before limiting. Includes timestamps, folder IDs and draft status. |
+| `m365_mail_follow_up` | `Mail.ReadWrite` | Flag `message_id` with a Pacific `due` date and optional `start` date in YYYY-MM-DD. [Graph requires both dates](https://learn.microsoft.com/graph/api/resources/followupflag), so the start defaults to the due date. Use `m365_mail_flag` to complete or clear it. |
+| `m365_tasks_create_from_mail` | `Mail.Read` + `Tasks.ReadWrite` | Create a [linked task](https://learn.microsoft.com/graph/api/todotasklist-post-tasks) with `message_id`, `task_list`, `title` and optional Pacific `due` date. Uses the message's Outlook link and ID in a single create request. Consider who can see the list before adding a link. |
+| `m365_tasks_checklist_list` | `Tasks.Read` | List items on the specified `task_list` and `task_id`. All checklist operations require both. Use a list ID or unique name. |
+| `m365_tasks_checklist_create` | `Tasks.ReadWrite` | Add one item with `name`. |
+| `m365_tasks_checklist_update` | `Tasks.ReadWrite` | Supply `item_id` and a new `name`, a boolean `checked`, or both. |
+| `m365_tasks_checklist_delete` | `Tasks.ReadWrite` | Confirm removal by repeating `item_id` as `confirm_item_id`. |
+
+### Reviewing and changing drafts
+
+1. Run `m365_mail_review_draft` (`Mail.Read`) with `draft_id`. Review the
+   subject, source body, sender fields, To, Cc, Bcc and attachment list.
+   Keep the returned `review_id` with this draft. It identifies the account
+   and snapshot, including the revision. It does not establish user consent.
+2. To edit, run `m365_mail_edit_draft` (`Mail.ReadWrite`) with `draft_id`
+   and `review_id`. Supply a new `subject`, or a unique `find_text` and
+   plain-text `replacement`, or both. Select only authored text, leaving
+   signatures and quoted history outside the match. In HTML, match the source
+   inside a single text node. The tool escapes new text and leaves surrounding
+   markup intact. It never adds a signature or changes recipients. Review
+   the new revision again before another edit or submission.
+3. Only after explicit user confirmation, call `m365_mail_send_draft`
+   (`Mail.Read` + `Mail.Send`) with `draft_id`, `review_id` and the same
+   ID in `confirm_draft_id`. The tool rejects drafts with attachments,
+   including [inline files](https://learn.microsoft.com/graph/api/resources/message).
+   Draft file approval cannot authorize a send. Review and send those drafts
+   in Outlook.
+
+Both writes fetch the current draft and attachment metadata again, reject
+changed or incomplete snapshots and pass the ETag in `If-Match`. Avoid
+concurrent changes in Outlook. The [send action](https://learn.microsoft.com/graph/api/message-send)
+does not document an atomic check and send. Graph's HTTP 202 means accepted
+with delivery pending. After a timeout or uncertain result, check Outlook
+before taking further action. Writes never retry automatically. A process
+remembers the last 1,024 draft submission attempts to block duplicates, and
+separate CLI processes have independent histories.
+
 ## Outlook Inbox rules
 
 These [Microsoft Graph v1.0 rules](https://learn.microsoft.com/graph/api/resources/messagerule?view=graph-rest-1.0)

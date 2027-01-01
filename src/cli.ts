@@ -66,6 +66,12 @@ export function withCliParams(factory: unknown, describe: (agentId?: string) => 
       return {
         ...tool,
         execute(id, input, ...rest) {
+          // With a single registered tool the SDK treats even a disabled
+          // command name as its first positional argument.
+          const command = process.argv[2]?.replaceAll("-", "_");
+          if (id === "cli" && command?.startsWith("m365_") && command !== tool.name) {
+            throw new Error("Unknown or disabled Microsoft 365 command");
+          }
           const params = id === "cli"
             ? cliParams(tool.parameters as TObject, input as Record<string, unknown>)
             : input;

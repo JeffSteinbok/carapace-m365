@@ -118,6 +118,7 @@ describe("plugin entry", () => {
       "m365_calendars_fetch",
       "m365_calendars_query_events",
       "m365_calendars_update_event",
+      "m365_contacts_search",
       "m365_files_create_folder",
       "m365_files_delete",
       "m365_files_download",
@@ -128,7 +129,9 @@ describe("plugin entry", () => {
       "m365_files_search",
       "m365_files_upload",
       "m365_mail_delete",
+      "m365_mail_edit_draft",
       "m365_mail_flag",
+      "m365_mail_follow_up",
       "m365_mail_forward",
       "m365_mail_label",
       "m365_mail_list_inbox",
@@ -137,6 +140,7 @@ describe("plugin entry", () => {
       "m365_mail_move",
       "m365_mail_read",
       "m365_mail_reply",
+      "m365_mail_review_draft",
       "m365_mail_save_attachments",
       "m365_mail_save_draft",
       "m365_mail_save_reply_all_draft",
@@ -144,6 +148,8 @@ describe("plugin entry", () => {
       "m365_mail_search",
       "m365_mail_search_store",
       "m365_mail_send",
+      "m365_mail_send_draft",
+      "m365_mail_thread",
       "m365_mailbox_rules_create",
       "m365_mailbox_rules_delete",
       "m365_mailbox_rules_disable",
@@ -151,8 +157,13 @@ describe("plugin entry", () => {
       "m365_mailbox_rules_get",
       "m365_mailbox_rules_list",
       "m365_mailbox_rules_update",
+      "m365_tasks_checklist_create",
+      "m365_tasks_checklist_delete",
+      "m365_tasks_checklist_list",
+      "m365_tasks_checklist_update",
       "m365_tasks_complete",
       "m365_tasks_create",
+      "m365_tasks_create_from_mail",
       "m365_tasks_delete",
       "m365_tasks_list",
       "m365_tasks_list_task_lists",
@@ -682,6 +693,7 @@ describe("m365_mail_send", () => {
     })) as Record<string, unknown>;
     expect(data.ok).toBe(true);
     expect(data.message).toContain("recipient@example.invalid");
+    expect(data).toMatchObject({ accepted: true, delivery: "pending" });
   });
 });
 

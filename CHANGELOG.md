@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 2027-01-01 (Pacific) — Add per-account opt-ins for Outlook contacts,
+  conversations across folders, dated follow-ups, mail-linked To Do tasks,
+  checklists and reviewed draft edits and sends. Check revisions, recipients
+  and attachments again before submission. Report delivery as pending.
+
 - Discard cached tokens on both sides of the broker when Microsoft denies
   a refresh or grants only part of the requested access.
 - Filter tools for the assigned Microsoft 365 account, reject ambiguous

@@ -16,6 +16,8 @@ import {
   type PluginEntry,
   type ToolCallContext,
 } from "carapace-plugin-sdk";
+import { draftTools } from "./drafts.js";
+import { mailAndTaskTools } from "./mail-and-tasks.js";
 import { withCliParams } from "./cli.js";
 import { mailSignatureSchema, type MailSignature } from "./mail-signature.js";
 import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext, type TransferRoots } from "./local-file.js";
@@ -149,7 +151,15 @@ const accountAlias = Type.String({
   pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
   description: "Opt in to showing this public account label and the required feature in tools and results.",
 });
+const optionalTools = [...mailAndTaskTools, ...draftTools];
+const optionalFeatures = Object.fromEntries(optionalTools.map(t => [t.name, t.scopes])) as
+  Record<typeof optionalTools[number]["name"], readonly M365Feature[]>;
+const optionalNames = Object.keys(optionalFeatures);
 const accountOptions = {
+  optionalTools: Type.Optional(Type.Array(Type.String({ enum: optionalNames }), {
+    uniqueItems: true,
+    description: "Explicitly enable individual additional tools for this account. Their Graph features are also required. CLI accepts comma-separated names.",
+  })),
   accountAlias: Type.Optional(accountAlias),
   oneDriveDeniedPaths: Type.Optional(Type.Array(Type.String(), { description: "Denied OneDrive paths and descendants. Enables fail-closed reads and disables OneDrive writes." })),
   inboxRuleAccess: Type.Optional(inboxRuleAccess),
@@ -162,7 +172,7 @@ const accountOptions = {
 };
 
 const featureList = Type.Array(Type.String(), {
-  description: "Local feature selectors using Graph spelling. Files and Inbox rules require opt-in. " +
+  description: "Local feature selectors using Graph spelling. Contacts, files and Inbox rules require opt-in. " +
     "These do not grant consent. Supported values include " + M365_FEATURES.join(", ") + ".",
 });
 
@@ -1009,6 +1019,12 @@ const createBaseEntry = definePlugin({
       },
     }),
 
+    ...optionalTools.map(({ name, label, description, parameters, run }) => tool({
+      name, label, description, parameters,
+      execute(params, config) {
+        return run(params, resolveConfig(config));
+      },
+    })),
   ].map((definition) => ({
     ...definition,
     async execute(params, rawConfig, ctx) {
@@ -1059,6 +1075,7 @@ const createBaseEntry = definePlugin({
 });
 
 export const TOOL_REQUIRED_FEATURE = {
+  ...optionalFeatures,
   m365_mail_list_inbox: "Mail.Read",
   m365_mailbox_rules_create: "MailboxSettings.ReadWrite",
   m365_mailbox_rules_delete: "MailboxSettings.ReadWrite",
@@ -1104,7 +1121,7 @@ export const TOOL_REQUIRED_FEATURE = {
   m365_files_move: "Files.ReadWrite",
   m365_files_delete: "Files.ReadWrite",
   m365_mail_search_store: "Mail.Read",
-} as const satisfies Record<string, M365Feature>;
+} as const satisfies Record<string, M365Feature | readonly M365Feature[]>;
 
 function configuredFeatures(config: Record<string, unknown> | undefined): M365Feature[] {
   if (config && Object.prototype.hasOwnProperty.call(config, "features")) {
@@ -1118,6 +1135,7 @@ function configuredFeatures(config: Record<string, unknown> | undefined): M365Fe
 type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
 
 type RoutingConfig = {
+  optionalTools?: string[] | string;
   accounts?: Record<string, MappedAccount>;
   defaultAgents?: string[];
   accountAlias?: string;
@@ -1173,11 +1191,28 @@ function selectAccount(config: RoutingConfig, agentId?: string) {
 
 const defaultOnly = new Set(["m365_mail_search_store", "m365_calendars_create_meeting"]);
 
+function accountAccess(config: RoutingConfig) {
+  const features = configuredFeatures(config);
+  // The SDK passes CLI environment settings as strings. Mapped accounts
+  // use only their own configuration and never inherit default opt-ins.
+  const configured = config.optionalTools;
+  const names = typeof configured === "string" ? configured.split(",").map(value => value.trim()) : configured;
+  const enabled = Array.isArray(names) && names.every(value => optionalNames.includes(value)) ? names : [];
+  return (name: string) => {
+    const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
+    if (!required) return;
+    if (typeof required === "string") return isM365FeatureEnabled(features, required) ? required : undefined;
+    if (enabled.includes(name) && required.every(feature => isM365FeatureEnabled(features, feature))) {
+      return required.join(" + ");
+    }
+  };
+}
+
 function toolRoute(config: RoutingConfig, agentId: string | undefined, name: string) {
   const account = selectAccount(config, agentId);
   const selected = account?.config ?? config;
-  const access = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
-  if (!access || (account && defaultOnly.has(name)) || !isM365FeatureEnabled(configuredFeatures(selected), access)) {
+  const access = accountAccess(selected)(name);
+  if (!access || (account && defaultOnly.has(name))) {
     throw new Error("Tool unavailable for this Microsoft 365 account");
   }
   if (selected.access !== undefined && (!selected.access || typeof selected.access !== "object" || Array.isArray(selected.access))) {
@@ -1202,9 +1237,8 @@ export function createEntry(): PluginEntry {
       // The SDK registers factories before it knows the agent. Only advertise
       // candidates for reachable accounts, then filter each factory and call.
       const primary = (!config.accounts && !config.defaultAgents) || config.defaultAgents?.length
-        ? configuredFeatures(config) : [];
-      const mapped = Object.values(config.accounts ?? {}).filter(a => Array.isArray(a.features))
-        .map(a => configuredFeatures(a));
+        ? accountAccess(config) : undefined;
+      const mapped = Object.values(config.accounts ?? {}).filter(a => Array.isArray(a.features)).map(accountAccess);
       registerAll({
         ...api,
         registerTool(tool: unknown, opts?: { name?: string }) {
@@ -1212,9 +1246,8 @@ export function createEntry(): PluginEntry {
           if (typeof name !== "string" || !Object.hasOwn(TOOL_REQUIRED_FEATURE, name)) {
             throw new Error("Microsoft 365 tool is missing a feature policy");
           }
-          const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
-          if (!isM365FeatureEnabled(primary, required) &&
-              (defaultOnly.has(name) || !mapped.some(features => isM365FeatureEnabled(features, required)))) return;
+          if (!primary?.(name) &&
+              (defaultOnly.has(name) || !mapped.some(access => access(name)))) return;
           api.registerTool(withCliParams(tool, agentId => {
             try {
               const { diagnostics } = toolRoute(config, agentId, name);

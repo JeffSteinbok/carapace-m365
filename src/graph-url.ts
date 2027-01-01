@@ -28,8 +28,14 @@ function resourceSegments(pathname: string): string[] {
   // Graph may emit /collection('id') instead of /collection/id.
   const segments = pathname.split("/").map(segment => decodeURIComponent(segment));
   const index = segments[3] === "todo" ? 4 : 3;
-  const key = /^(calendars|mailFolders|lists|messages)\('((?:[^']|'')+)'\)$/.exec(segments[index] ?? "");
-  if (key) segments.splice(index, 1, key[1], key[2].replace(/''/g, "'"));
+  function expandKey(at: number, pattern: RegExp) {
+    const key = pattern.exec(segments[at] ?? "");
+    if (key) segments.splice(at, 1, key[1], key[2].replace(/''/g, "'"));
+  }
+  expandKey(index, /^(calendars|mailFolders|lists|messages)\('((?:[^']|'')+)'\)$/);
+  if (segments[3] === "todo" && segments[4] === "lists") {
+    expandKey(6, /^(tasks)\('((?:[^']|'')+)'\)$/);
+  }
   segments[1] = (segments[1] ?? "").toLowerCase();
   return segments;
 }

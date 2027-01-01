@@ -44,6 +44,7 @@ permissions**, select only the capabilities you intend to use:
 
 | Feature | Capability | Delegated permission |
 |---|---|---|
+| `Contacts.Read` | Search Outlook contacts when enabled in [optional tools](CONFIGURATION.md#optional-tools) | `Contacts.Read` |
 | `Mail.Read` | Read mail and receive inbox webhooks | `Mail.Read` |
 | `Mail.ReadWrite` | Move/flag/manage mail; also enables reads | `Mail.ReadWrite` |
 | `Mail.Send` | Send/reply/forward | `Mail.Send` |

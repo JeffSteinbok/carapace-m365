@@ -153,8 +153,12 @@ scope case-insensitively against its own `M365_FEATURES` allowlist. Disallowed
 or unknown scopes return JSON HTTP 403 without contacting Microsoft. Loopback
 HTTP is the default; use HTTPS for any non-loopback broker URL.
 
-All refreshes are serialized across scope sets. If Microsoft returns a rotated
-`refresh_token`, it is written atomically before it is used for later refreshes.
+All refreshes are serialized across scope sets. The broker checks reported
+grants before saving a rotated `refresh_token` atomically. A rejected grant,
+including a partial scope grant, returns HTTP 403 with `grant_denied`. Both
+broker and client discard the cached token for that scope set. Check delegated
+consent and sign in again if needed. A transient outage can still use an
+unexpired token, but cannot restore one discarded after a denial.
 
 This is one of three enforcement layers: plugin feature configuration controls
 tool registration, this service independently controls broker scopes, and

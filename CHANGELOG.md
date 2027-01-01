@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discard cached tokens on both sides of the broker when Microsoft denies
+  a refresh or grants only part of the requested access.
 - Filter tools for the assigned Microsoft 365 account, reject ambiguous
   routes and support optional public account labels. Configure separate
   personal and work apps in the broker. Login checks all requested grants.

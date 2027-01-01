@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import {
   getDisallowedGraphScopes,
   isM365FeatureEnabled,
+  GrantError,
   GraphTokenManager,
   type AccessToken,
 } from "@carapace/m365-graph-auth";
@@ -123,7 +124,13 @@ async function handleTokenRequest(
       scope: scopes.join(" "),
       expires_in: Math.max(1, Math.floor((token.expiresAt - Date.now()) / 1000)),
     });
-  } catch {
+  } catch (error) {
+    // A 502 permits the caller to reuse an unexpired token during an outage.
+    // Pass grant denials through without forwarding OAuth response details.
+    if (error instanceof GrantError) {
+      json(res, 403, { error: "grant_denied" });
+      return;
+    }
     json(res, 502, {
       error: "token_request_failed",
       error_description: "Check broker credentials and account consent.",

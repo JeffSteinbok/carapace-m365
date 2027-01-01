@@ -169,7 +169,8 @@ export function graphRequest(options: HttpRequestOptions) {
     : send();
 }
 
-class GrantError extends Error {}
+/** A rejected grant must invalidate the cached token, even across a broker. */
+export class GrantError extends Error {}
 
 function parseTokenResponse(response: HttpResponse, source: string, scopes: string[]): TokenResponse {
   const Failure = response.status >= 500 || response.status === 429 ? Error : GrantError;

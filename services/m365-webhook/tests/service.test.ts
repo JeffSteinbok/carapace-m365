@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
+import https from "node:https";
 import { PassThrough } from "node:stream";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   DEFAULT_M365_FEATURES,
+  GrantError,
   GraphTokenManager,
+  nodeHttpRequest,
   type HttpRequest,
 } from "@carapace/m365-graph-auth";
 import { ActionRegistry } from "carapace-mail-runtime";
@@ -17,7 +20,7 @@ import {
 } from "../src/index.js";
 import * as dispatch from "../src/dispatch.js";
 import { handleNotification, readBody } from "../src/handlers.js";
-import type { GraphClient } from "../src/graph.js";
+import { GraphClient } from "../src/graph.js";
 import { StateStore } from "../src/state.js";
 
 const scratch = resolve("services", "m365-webhook", ".test-state");
@@ -141,6 +144,68 @@ describe("Graph webhook requests", () => {
 });
 
 describe("m365 webhook token broker", () => {
+  it("evicts both near-expiry tokens on a partial grant, even if the next refresh fails transiently", async () => {
+    const oauthResponse = (status: number, body: object) => ({
+      status, headers: {}, body: Buffer.from(JSON.stringify(body)),
+    });
+    const outage = oauthResponse(503, { error: "temporarily_unavailable" });
+    const refresh = vi.fn<HttpRequest>()
+      .mockResolvedValueOnce(oauthResponse(200, {
+        access_token: "cached-secret", scope: "Mail.Read Mail.Send", expires_in: 45,
+      }))
+      .mockResolvedValueOnce(outage)
+      .mockResolvedValueOnce(oauthResponse(200, {
+        access_token: "partial-secret", scope: "Mail.Send", refresh_token: "rotated-secret",
+      }))
+      .mockResolvedValueOnce(outage);
+    const onRefreshToken = vi.fn();
+    const broker = new GraphTokenManager({
+      clientId: "client", refreshToken: "refresh-secret", request: refresh, onRefreshToken,
+    });
+    const server = createServiceServer({
+      config: {
+        tokenPath: "/token", tokenBrokerSecret: "expected-secret", webhookPath: "/webhook",
+        features: [...DEFAULT_M365_FEATURES],
+      },
+      tokenSource: broker,
+    });
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    const port = (server.address() as { port: number }).port;
+    const responses: Array<{ status: number; body: unknown }> = [];
+    const client = new GraphTokenManager({
+      tokenBrokerUrl: `http://127.0.0.1:${port}/token`, tokenBrokerSecret: "expected-secret",
+      request: async options => {
+        const response = await nodeHttpRequest(options);
+        responses.push({ status: response.status, body: JSON.parse(response.body.toString()) });
+        return response;
+      },
+    });
+    const graph = new GraphClient(client);
+    const graphRequest = vi.spyOn(https, "request").mockImplementation(() => {
+      throw new Error("Unexpected Graph request");
+    });
+    try {
+      // Prime both caches inside the 60-second refresh window. A genuine
+      // outage can use the still-valid token before the grant is denied.
+      expect(await client.getAccessToken(["Mail.Read"])).toBe("cached-secret");
+      expect(await client.getAccessToken(["Mail.Read"])).toBe("cached-secret");
+      const denied = graph.fetchMessage("message");
+      await expect(denied).rejects.toBeInstanceOf(GrantError);
+      await expect(denied).rejects.toThrow(
+        /^Microsoft 365 token broker failed \(HTTP 403\): Check credentials, account and delegated consent\.$/,
+      );
+      expect(responses[2]).toEqual({ status: 403, body: { error: "grant_denied" } });
+      await expect(graph.fetchMessage("message")).rejects.toThrow(/HTTP 502/);
+      expect(responses.map(response => response.status)).toEqual([200, 200, 403, 502]);
+      expect(refresh).toHaveBeenCalledTimes(4);
+      expect(onRefreshToken).not.toHaveBeenCalled();
+      expect(graphRequest).not.toHaveBeenCalled();
+    } finally {
+      graphRequest.mockRestore();
+      await new Promise<void>(done => server.close(() => done()));
+    }
+  });
+
   it("requires the configured bearer secret", async () => {
     const getToken = vi.fn().mockResolvedValue({
       accessToken: "broker-token",

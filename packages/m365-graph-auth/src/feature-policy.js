@@ -51,6 +51,20 @@ const FEATURE_POLICY = /** @type {const} */ ({
     scopes: ["Files.ReadWrite"],
     implies: ["Files.Read"],
   },
+  // Separate OneNote grants. Even an append-only profile needn't request
+  // additional scopes for reading or creating pages.
+  "Notes.Create": {
+    scopes: ["Notes.Create"],
+    implies: [],
+  },
+  "Notes.Read": {
+    scopes: ["Notes.Read"],
+    implies: [],
+  },
+  "Notes.ReadWrite": {
+    scopes: ["Notes.ReadWrite"],
+    implies: [],
+  },
 });
 
 for (const definition of Object.values(FEATURE_POLICY)) {

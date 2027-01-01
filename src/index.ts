@@ -18,6 +18,8 @@ import {
 import { draftTools } from "./drafts.js";
 import { calendarTools } from "./calendar-tools.js";
 import { mailboxTools } from "./mailbox-tools.js";
+import { oneNoteTools } from "./onenote.js";
+import { toolScopes, type ToolScopes } from "./optional-tool.js";
 import { mailAndTaskTools } from "./mail-and-tasks.js";
 import { withCliParams } from "./cli.js";
 import { mailSignatureSchema, type MailSignature } from "./mail-signature.js";
@@ -66,6 +68,7 @@ import {
 } from "./handlers.js";
 import {
   createOneDriveFolder,
+  driveHistoryTools,
   deleteOneDriveItem,
   downloadOneDriveFile,
   getOneDriveMetadata,
@@ -151,9 +154,9 @@ const accountAlias = Type.String({
   pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
   description: "Opt in to showing this public account label and the required feature in tools and results.",
 });
-const optionalTools = [...mailAndTaskTools, ...draftTools, ...calendarTools, ...mailboxTools];
+const optionalTools = [...mailAndTaskTools, ...draftTools, ...calendarTools, ...mailboxTools, ...driveHistoryTools, ...oneNoteTools];
 const optionalFeatures = Object.fromEntries(optionalTools.map(t => [t.name, t.scopes])) as
-  Record<typeof optionalTools[number]["name"], readonly M365Feature[]>;
+  Record<typeof optionalTools[number]["name"], ToolScopes>;
 const optionalNames = Object.keys(optionalFeatures);
 const accountOptions = {
   maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
@@ -173,7 +176,7 @@ const accountOptions = {
 };
 
 const featureList = Type.Array(Type.String(), {
-  description: "Local feature selectors using Graph spelling. Contacts, files and Inbox rules require opt-in. " +
+  description: "Local feature selectors using Graph spelling. Contacts, files, OneNote and Inbox rules require opt-in. " +
     "These do not grant consent. Supported values include " + M365_FEATURES.join(", ") + ".",
 });
 
@@ -1130,7 +1133,7 @@ export const TOOL_REQUIRED_FEATURE = {
   m365_files_move: "Files.ReadWrite",
   m365_files_delete: "Files.ReadWrite",
   m365_mail_search_store: "Mail.Read",
-} as const satisfies Record<string, M365Feature | readonly M365Feature[]>;
+} as const satisfies Record<string, M365Feature | ToolScopes>;
 
 function configuredFeatures(config: Record<string, unknown> | undefined): M365Feature[] {
   if (config && Object.prototype.hasOwnProperty.call(config, "features")) {
@@ -1211,9 +1214,7 @@ function accountAccess(config: RoutingConfig) {
     const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
     if (!required) return;
     if (typeof required === "string") return isM365FeatureEnabled(features, required) ? required : undefined;
-    if (enabled.includes(name) && required.every(feature => isM365FeatureEnabled(features, feature))) {
-      return required.join(" + ");
-    }
+    if (enabled.includes(name)) return toolScopes(required, features)?.join(" + ");
   };
 }
 

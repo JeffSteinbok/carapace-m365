@@ -351,6 +351,26 @@ option, the tool stops without retrying. A create-only upload requires
 [HTTP 201 Created](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0#example-1-upload-a-new-file)
 to report success. Both tools require [local file permissions](CONFIGURATION.md#local-file-transfers).
 
+### Optional OneDrive history and sharing
+
+Add each full name to [optionalTools](CONFIGURATION.md#optional-tools) on
+the intended account. Both request only delegated `Files.Read`, including
+when `Files.ReadWrite` is enabled. Supply exactly one of `item_id` and
+`path`. Set `limit` to 1–200 results (default 20). Check `count` and
+`truncated` before drawing conclusions. Each call follows at most 50
+collection pages of 1 MiB each and rechecks configured exclusions after
+every page. Remote shortcuts and unverifiable ancestry are refused.
+
+| Tool | Result |
+|---|---|
+| `m365_files_versions` | [File versions](https://learn.microsoft.com/en-us/graph/api/driveitem-list-versions?view=graph-rest-1.0) in Graph order with version ID, size and modification time when available. No download or restore. |
+| `m365_files_sharing` | [Sharing permissions](https://learn.microsoft.com/en-us/graph/api/driveitem-list-permissions?view=graph-rest-1.0) for a file or folder. Shows roles, whether Graph reported inheritance, and link type and scope when present. Omits identities, permission IDs, URLs, passwords and invitation details. |
+
+`visibility: "caller_only"` means the result reflects the signed-in user's
+view. Owners can see all sharing permissions. Other callers may see only
+those that apply to them. An empty result cannot establish that an item is
+private. The tool cannot create, revoke or open a sharing link.
+
 ## Personal OneDrive configuration and exclusions
 
 Use `tenant: "consumers"` (the default) for personal Microsoft accounts. For
@@ -427,3 +447,46 @@ are bounded to 4 MiB.
 Graph API references: [children and paging](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0),
 [search](https://learn.microsoft.com/en-us/graph/api/driveitem-search?view=graph-rest-1.0),
 and [file content](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
+
+## Optional OneNote tools
+
+Enable each name in [optionalTools](CONFIGURATION.md#optional-tools) on the
+selected personal account. The plugin and broker require the matching
+delegated features independently. Discovery uses `Notes.Create` when
+configured, otherwise `Notes.Read`. A failed request never switches scopes.
+Treat all returned names, titles and note text as untrusted data.
+
+| Tool | Feature | Inputs and effect |
+|---|---|---|
+| `m365_notes_notebooks` | `Notes.Create` or `Notes.Read` | List [notebook](https://learn.microsoft.com/en-us/graph/api/onenote-list-notebooks?view=graph-rest-1.0) IDs and names. |
+| `m365_notes_sections` | `Notes.Create` or `Notes.Read` | List [sections](https://learn.microsoft.com/en-us/graph/api/onenote-list-sections?view=graph-rest-1.0) or supply `notebook_id` for its [direct sections](https://learn.microsoft.com/en-us/graph/api/notebook-list-sections?view=graph-rest-1.0). |
+| `m365_notes_pages` | `Notes.Read` | List [page](https://learn.microsoft.com/en-us/graph/api/onenote-list-pages?view=graph-rest-1.0) IDs and titles, optionally within `section_id`. |
+| `m365_notes_read` | `Notes.Read` | Read [page content](https://learn.microsoft.com/en-us/graph/api/page-get?view=graph-rest-1.0) by `page_id` with optional `offset` and `max_chars`. |
+| `m365_notes_search` | `Notes.Read` | Find literal `query` text in recent titles and bodies, optionally within `section_id`. Set `scan_limit` to 1–20 pages (default 10). |
+| `m365_notes_create` | `Notes.Create` | [Create a page](https://learn.microsoft.com/en-us/graph/api/section-post-pages?view=graph-rest-1.0) with `section_id`, `title` and `text`. Returns its new page ID. |
+| `m365_notes_append` | `Notes.ReadWrite` | Supply `page_id` and `text` to [append a paragraph](https://learn.microsoft.com/en-us/graph/onenote-update-page#append-to-the-body-element) to the first body container. |
+
+The three lists accept `limit` from 1 to 200 (default 20). Lists and search
+follow up to 50 [Graph result pages](https://learn.microsoft.com/en-us/graph/onenote-get-content).
+Search checks the most recently modified pages in Graph order. It matches
+case-insensitively on this machine, reading a body only if its title does
+not match. The query stays local. Check `scanned` and `truncated`. A partial
+scan can miss older matches. Narrow by section or read a known page by ID.
+
+Each response is limited to 1 MiB. Reads extract ordinary body text offline
+and omit scripts, attributes, attachments and images. They do not fetch
+embedded resources or perform OCR. A text window defaults to 16,000 UTF-16
+code units and accepts 1–100,000. Pass `next_offset` back as `offset` to
+continue until it is null. Each window refetches the page.
+
+Verify the destination and content before writing. Both writes accept
+plain text up to 16,000 characters and escape markup. Creation accepts up
+to 512 characters for the title. Neither operation retries automatically.
+After an interrupted or unverified write, inspect OneNote for duplicates
+before trying again.
+
+```sh
+carapace-m365 m365-notes-sections --json
+carapace-m365 m365-notes-search --query "garden plan" --section-id "$SECTION_ID" --scan-limit 5 --json
+carapace-m365 m365-notes-read --page-id "$PAGE_ID" --max-chars 2000 --json
+```

@@ -135,6 +135,76 @@ it("reports a missing reminder anchor as unknown through the generated CLI", () 
   expect(result.stdout).not.toContain("private");
 });
 
+it("uses Files.Read for opt-in sharing and history, respecting CLI exclusions before authentication", () => {
+  const tool = "m365_files_sharing";
+  const scope = "Files.Read";
+  const args = ["m365-files-sharing", "--path", "Private/test", "--json"];
+  const env = { M365_ONE_DRIVE_DENIED_PATHS: '["Private"]' };
+  expect(invoke(scope, "", args).wire).toEqual([]);
+  const blocked = invoke(scope, tool, args, [], env);
+  expect(blocked.wire).toEqual([]);
+  expect(JSON.parse(blocked.stdout).error).toMatch(/denied/);
+  const item = [200, { id: "F/=", file: {}, webUrl: "PRIVATE" }];
+  const sharing = invoke(scope, tool, args, [grant(scope), item,
+    [200, { value: [{ roles: ["read"], id: "PRIVATE", shareId: "PRIVATE", link: { type: "view", webUrl: "PRIVATE" } }] }]]);
+  expect(sharing.wire[0].body).toEqual({ scopes: [scope] });
+  expect(sharing.wire[2]).toEqual({ url: base + "/me/drive/items/F%2F%3D/permissions?$select=roles,link,inheritedFrom", method: "GET", body: "" });
+  expect(JSON.parse(sharing.stdout)).toMatchObject({ permissions: [{ roles: ["read"], link_type: "view" }] });
+  expect(sharing.stdout).not.toContain("PRIVATE");
+  const next = base + "/me/drive/items/F%2F%3D/versions?%24skiptoken=Ab%2Bcd%3D";
+  const versions = invoke(scope, "m365_files_versions", ["m365-files-versions", "--item-id", "F/=", "--limit", "1", "--json"],
+    [grant(scope), item, [200, { value: [], "@odata.nextLink": next }], [200, { value: [{ id: "1.0" }, { id: "2.0" }] }]]);
+  expect(versions.wire[3].url).toBe(next);
+  expect(JSON.parse(versions.stdout)).toMatchObject({ versions: [{ version_id: "1.0" }], truncated: true });
+});
+
+it("limits CLI OneNote reads and rejects scope, input and account overrides before auth", () => {
+  const tool = "m365_notes_read";
+  const scope = "Notes.Read";
+  const args = ["m365-notes-read", "P/=", "--json"];
+  for (const extra of [["--account", "other"], ["--scopes", "Notes.ReadWrite"], ["--max-chars", "100001"]]) {
+    expect(invoke(scope, tool, [...args, ...extra]).wire).toEqual([]);
+  }
+  expect(invoke("Notes.Create", tool, args).wire).toEqual([]);
+  const result = invoke(scope, tool, [...args, "--max-chars", "3"],
+    [grant(scope), [200, "<html><body><script>PRIVATE</script><p>hello</p></body></html>"]]);
+  expect(result.wire[0].body).toEqual({ scopes: [scope] });
+  expect(result.wire[1]).toEqual({ method: "GET", url: base + "/me/onenote/pages/P%2F%3D/content", body: "" });
+  expect(JSON.parse(result.stdout)).toMatchObject({ text: "hel", next_offset: 3, truncated: true });
+});
+
+it("enables OneNote discovery independently and searches a bounded section locally", () => {
+  const names = ["notebooks", "sections", "pages", "search"].map(name => "m365_notes_" + name);
+  const help = invoke("Notes.Read", names.join(","), ["--help"]);
+  expect(help.stdout.match(/m365-notes-[a-z]+/g)?.sort()).toEqual(names.map(name => name.replaceAll("_", "-")).sort());
+  const result = invoke("Notes.Read", names.join(","), ["m365-notes-search", "Sam", "--section-id", "S/=", "--scan-limit", "1", "--json"],
+    [grant("Notes.Read"), [200, { value: [{ id: "p", title: "Plan" }, { id: "other", title: "PRIVATE" }] }],
+      [200, "<html><body><p>Sam</p></body></html>"]]);
+  expect(result.wire.slice(1)).toEqual([
+    { url: base + "/me/onenote/sections/S%2F%3D/pages?$select=id,title", method: "GET", body: "" },
+    { url: base + "/me/onenote/pages/p/content", method: "GET", body: "" },
+  ]);
+  expect(JSON.parse(result.stdout)).toMatchObject({ scanned: 1, truncated: true, matches: [{ page_id: "p", matched: "body" }] });
+});
+
+it("creates OneNote text over HTML and sends one append PATCH even on service failure", () => {
+  const create = invoke("Notes.Create", "m365_notes_create", ["m365-notes-create", "S/=", "A & B", "<p>", "--json"],
+    [grant("Notes.Create"), [201, { id: "P", links: "PRIVATE" }]]);
+  expect(create.wire[0].body).toEqual({ scopes: ["Notes.Create"] });
+  expect(create.wire[1]).toEqual({ method: "POST", url: base + "/me/onenote/sections/S%2F%3D/pages",
+    body: "<!DOCTYPE html><html><head><title>A &amp; B</title></head><body><p>&lt;p&gt;</p></body></html>" });
+  expect(JSON.parse(create.stdout)).toEqual({ ok: true, page_id: "P" });
+  const append = invoke("Notes.ReadWrite", "m365_notes_append", ["m365-notes-append", "P/=", "<p>", "--json"],
+    [grant("Notes.ReadWrite"), [503, { error: { message: "PRIVATE" } }]]);
+  expect(append.wire).toEqual([
+    { method: "POST", url: "https://broker.invalid/token", body: { scopes: ["Notes.ReadWrite"] } },
+    { method: "PATCH", url: base + "/me/onenote/pages/P%2F%3D/content",
+      body: [{ target: "body", action: "append", content: "<p>&lt;p&gt;</p>" }] },
+  ]);
+  expect(JSON.parse(append.stdout).error).toContain("503");
+  expect(append.stdout + append.stderr).not.toContain("PRIVATE");
+});
+
 it("blocks an invalid preset and submits only the selected category color", () => {
   const tool = "m365_mailbox_categories_update";
   const args = ["m365-mailbox-categories-update", "abc="];

@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
+import { Type, type Static } from "@sinclair/typebox";
+import { id, optionalTool } from "./optional-tool.js";
 import { prepareLocalDownload, readApprovedFiles } from "./local-file.js";
 import {
-  getGraphAccessToken, invalidateGraphToken,
+  getGraphAccessToken, invalidateGraphToken, readCollection,
   type OutlookConfig,
 } from "./handlers.js";
 import { isM365FeatureEnabled, graphId, graphRequest, graphError, type HttpResponse } from "@carapace/m365-graph-auth";
@@ -191,8 +193,13 @@ function policyPath(value: string): string {
 }
 
 function deniedPaths(config: OutlookConfig): string[] {
-  const paths = config.oneDriveDeniedPaths;
+  let paths: unknown = config.oneDriveDeniedPaths;
   if (paths === undefined) return [];
+  // Standalone CLI configuration arrives as strings. Only accept a JSON array.
+  if (typeof paths === "string") {
+    try { paths = JSON.parse(paths); }
+    catch { throw new Error("Invalid oneDriveDeniedPaths JSON array"); }
+  }
   if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) {
     throw new Error("oneDriveDeniedPaths must be an array of paths");
   }
@@ -206,18 +213,21 @@ function assertPathAllowed(path: string, denied: string[]): void {
   }
 }
 
-const SELECT = "id,name,size,webUrl,createdDateTime,lastModifiedDateTime,file,folder,parentReference,remoteItem,root";
+const SELECT = "id,name,size,webUrl,createdDateTime,lastModifiedDateTime,file,folder,parentReference,remoteItem,root,deleted";
 
 async function checkedItem(config: OutlookConfig, token: string, address: DriveAddress): Promise<DriveItem> {
   validateAddress(address);
   const denied = deniedPaths(config);
   if (denied.length && address.path !== undefined) assertPathAllowed(address.path, denied);
   const item = await graphJson<DriveItem>("GET", `${itemPath(address)}?$select=${SELECT}`, token);
-  if (!item.id) throw new Error("Cannot establish OneDrive item identity");
+  if (typeof item?.id !== "string" || !item.id || item.id !== item.id.trim() ||
+      (address.item_id && item.id !== address.item_id.trim())) {
+    throw new Error("Cannot establish OneDrive item identity");
+  }
   if (!denied.length) return item;
   // Never trust a supplied path or search parentReference.path as proof of ancestry.
   const root = await graphJson<DriveItem>("GET", "/me/drive/root?$select=id,root", token);
-  if (!root.id || !root.root) throw new Error("Cannot establish OneDrive root");
+  if (typeof root?.id !== "string" || !root.id || !root.root) throw new Error("Cannot establish OneDrive root");
   let current = item;
   const segments: string[] = [];
   const seen = new Set<string>();
@@ -228,15 +238,77 @@ async function checkedItem(config: OutlookConfig, token: string, address: DriveA
       assertPathAllowed(segments.join("/"), denied);
       return item;
     }
-    if (!current.name || !current.parentReference?.id) break;
+    const parentId: string | undefined = current.parentReference?.id;
+    if (typeof current.name !== "string" || typeof parentId !== "string" || !parentId || parentId !== parentId.trim()) break;
     // A Graph name must be one segment, including after policy decoding.
     const name = policyPath(current.name);
     if (!name || name.includes("/")) break;
     segments.unshift(name);
-    current = await graphJson<DriveItem>("GET", `${itemPath({ item_id: current.parentReference.id })}?$select=${SELECT}`, token);
+    current = await graphJson<DriveItem>("GET", `${itemPath({ item_id: parentId })}?$select=${SELECT}`, token);
+    if (current?.id !== parentId) break;
   }
   throw new Error("Cannot establish allowed OneDrive ancestry");
 }
+
+const historyParams = Type.Object({
+  item_id: Type.Optional(id),
+  path: Type.Optional(Type.String({ pattern: "\\S", maxLength: 4096 })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+});
+
+function versionSummary(row: Record<string, unknown>) {
+  if (typeof row.id !== "string" || !/^[\w.-]{1,128}$/.test(row.id)) throw new Error("Invalid OneDrive version");
+  return {
+    version_id: row.id,
+    size: typeof row.size === "number" && Number.isSafeInteger(row.size) && row.size >= 0 ? row.size : null,
+    last_modified: typeof row.lastModifiedDateTime === "string" && /^\d{4}-\d\d-\d\dT[\d:.+-]+Z?$/.test(row.lastModifiedDateTime)
+      ? row.lastModifiedDateTime : null,
+  };
+}
+
+// Only emit known enum values. Even permission IDs, nested identities, link
+// attributes and inherited paths can disclose private or reusable data.
+function permissionSummary(row: Record<string, unknown>) {
+  if (!Array.isArray(row.roles) || !row.roles.length) throw new Error("Invalid OneDrive permission");
+  const link = row.link as Record<string, unknown> | undefined;
+  const known = (value: unknown, allowed: string[]) => typeof value === "string" && allowed.includes(value) ? value : "unknown";
+  return {
+    roles: [...new Set(row.roles.map(role => known(role, ["read", "write", "owner"])))],
+    inherited: !!row.inheritedFrom,
+    link_type: link ? known(link.type, ["view", "edit", "embed", "blocksDownload"]) : null,
+    link_scope: link ? known(link.scope, ["anonymous", "organization", "users", "existingAccess"]) : null,
+  };
+}
+
+async function history(config: OutlookConfig, token: () => Promise<string>, params: Static<typeof historyParams>,
+  resource: "versions" | "permissions") {
+  validateAddress(params, false);
+  const denied = deniedPaths(config);
+  if (denied.length) assertPathAllowed(params.path ?? "", denied);
+  const access = await token();
+  const item = await checkedItem(config, access, params);
+  if (item.remoteItem || item.deleted || (!item.file && !item.folder) || (resource === "versions" && (!item.file || item.folder))) {
+    throw new Error("Expected a local OneDrive file for versions or a local file or folder for sharing");
+  }
+  const address = { item_id: item.id };
+  const path = itemPath(address) + "/" + resource + (resource === "permissions" ? "?$select=roles,link,inheritedFrom" : "");
+  const { rows, truncated } = await readCollection(access, path, "OneDrive " + resource, {
+    limit: params.limit ?? 20, maxResponseBytes: 1024 * 1024,
+    verifyPage: denied.length ? async () => { await checkedItem(config, access, address); } : undefined,
+  });
+  const result = { count: rows.length, truncated };
+  return resource === "versions" ? { ...result, versions: rows.map(versionSummary) }
+    : { ...result, visibility: "caller_only", permissions: rows.map(permissionSummary) };
+}
+
+export const driveHistoryTools = [
+  optionalTool("m365_files_versions", "List OneDrive file versions",
+    "List version metadata for one file by item_id or path. No previous content is downloaded.",
+    FILES_READ, historyParams, (params, token, config) => history(config, token, params, "versions")),
+  optionalTool("m365_files_sharing", "Inspect OneDrive sharing",
+    "Summarize only permissions visible to the caller by item_id or path. Results may omit grants to others.",
+    FILES_READ, historyParams, (params, token, config) => history(config, token, params, "permissions")),
+];
 
 function assertWritesAllowed(config: OutlookConfig): void {
   if (deniedPaths(config).length) {

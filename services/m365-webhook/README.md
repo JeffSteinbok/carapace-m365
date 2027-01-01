@@ -61,7 +61,8 @@ Use long independently generated values for `M365_TOKEN_BROKER_SECRET` and
 Set `M365_FEATURES` to the exact same normalized feature list used by the
 plugin. Supported values are `Contacts.Read`, `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`,
 `Calendars.ReadBasic`, `Calendars.Read`, `Calendars.ReadWrite`, `Tasks.Read`, `Tasks.ReadWrite`,
-`Files.Read`, `Files.ReadWrite`, `MailboxSettings.Read` and `MailboxSettings.ReadWrite`.
+`Files.Read`, `Files.ReadWrite`, `Notes.Create`, `Notes.Read`, `Notes.ReadWrite`,
+`MailboxSettings.Read` and `MailboxSettings.ReadWrite`.
 Contact access is off by default. Add delegated `Contacts.Read` and obtain
 owner consent on the intended account before enabling contact search.
 The plugin's [optionalTools](../../docs/CONFIGURATION.md#optional-tools) list
@@ -75,7 +76,16 @@ Add `Calendars.ReadBasic` separately for personal and family free/busy.
 Category and automatic reply operations use the existing mailbox settings
 permissions and independent plugin opt-ins.
 
-Write features imply their matching read
+OneDrive history and sharing use only `Files.Read`. Each [OneNote tool](../../docs/TOOLS.md#optional-onenote-tools)
+requests one delegated scope. Allow `Notes.Create` for creating pages,
+`Notes.Read` for reading or searching and `Notes.ReadWrite` for appending.
+Notebook and section discovery request `Notes.Create` when enabled or
+`Notes.Read` on a read-only profile. No other scope is tried on failure.
+OneNote features are independent and off by default. The Microsoft
+`Notes.ReadWrite` grant itself permits changes beyond appending, so protect
+the token endpoint even on a profile with only the append tool enabled.
+
+Outside OneNote, write features imply their matching read
 feature. `Mail.Send` is independent. OneDrive and mailbox settings scopes are denied
 unless explicitly enabled. The latter cover more than Inbox rules. Keep
 the separate plugin agent, sender and approval controls. Broker permission

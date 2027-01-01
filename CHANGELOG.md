@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 2027-01-01 (Pacific) — Add separate opt-ins for OneDrive version history
+  and caller-visible sharing summaries without sharing URLs. Recheck folder
+  exclusions on each page. Add OneNote discovery, bounded text search and
+  reading, page creation and append with independent delegated permissions.
+  Existing accounts keep their current tools and grants.
+
 - 2027-01-01 (Pacific) — Block calendar reads and changes when personal and
   family names resolve to the same ID, including Outlook's default calendar.
   Verify the parent calendar on every event update and deletion.

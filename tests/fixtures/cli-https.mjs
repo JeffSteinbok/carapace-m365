@@ -11,11 +11,12 @@ https.request = (url, options, callback) => {
   req.write = part => { body += part; };
   req.destroy = () => {};
   req.end = () => {
-    console.error("wire", JSON.stringify({ url, method: options.method, body: body && JSON.parse(body) }));
+    const html = options.headers["Content-Type"] === "text/html";
+    console.error("wire", JSON.stringify({ url, method: options.method, body: html ? body : body && JSON.parse(body) }));
     const [statusCode, data] = responses.shift() ?? [400, {}];
     const res = Object.assign(new EventEmitter(), { statusCode, resume() {} });
     callback(res);
-    if (data) res.emit("data", Buffer.from(JSON.stringify(data)));
+    if (data) res.emit("data", Buffer.from(typeof data === "string" ? data : JSON.stringify(data)));
     res.emit("end");
     res.emit("close");
   };

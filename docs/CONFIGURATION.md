@@ -12,6 +12,7 @@
 | `tokenBrokerSecret` | `M365_TOKEN_BROKER_SECRET` | Broker bearer secret |
 | `features` | `M365_FEATURES`, then `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite` | Enabled tool capabilities; use the same list in the broker |
 | `optionalTools` | `M365_OPTIONAL_TOOLS` (CLI) | Individual [additional tools](#optional-tools), all off by default |
+| `oneDriveDeniedPaths` | `M365_ONE_DRIVE_DENIED_PATHS` (CLI JSON array) | Block [OneDrive paths and descendants](TOOLS.md#personal-onedrive-configuration-and-exclusions) and disable file writes |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
 | `maskPrivateFamilyEvents` | `M365_MASK_PRIVATE_FAMILY_EVENTS` (CLI) | Mask private family entries, including missing sensitivity, and protect them against targeted changes |
@@ -51,6 +52,31 @@ configuration. `Calendars.ReadBasic` is independent of calendar reads and
 writes. A profile with just this feature can use masked free/busy without
 exposing the full event tools. Mailbox settings permissions also cover Inbox
 rules. Review agent assignments and rule policy before enabling them.
+
+For personal [OneDrive history and sharing](TOOLS.md#optional-onedrive-history-and-sharing)
+and [OneNote](TOOLS.md#optional-onenote-tools), a read-only profile could use
+the following settings. Preserve any existing exclusions and other required
+features when extending a profile.
+
+```json
+{
+  "features": ["Files.Read", "Notes.Read"],
+  "oneDriveDeniedPaths": ["Private"],
+  "optionalTools": [
+    "m365_files_versions", "m365_files_sharing", "m365_notes_notebooks",
+    "m365_notes_sections", "m365_notes_pages", "m365_notes_read", "m365_notes_search"
+  ]
+}
+```
+
+For the CLI, supply the same exclusions as a JSON array in
+`M365_ONE_DRIVE_DENIED_PATHS`, for example `'["Private"]'` in a POSIX shell.
+Each CLI process uses its own environment. OneDrive exclusions cover file
+tools only. OneNote has independent delegated access to notebook content.
+Leave OneNote disabled if these grants would expose restricted material.
+To create pages, add `Notes.Create` and `m365_notes_create`. To append, add
+`Notes.ReadWrite` and `m365_notes_append`. Use the same features for
+[login and the broker](../README.md#least-privilege-permissions).
 
 ## Mail signatures
 

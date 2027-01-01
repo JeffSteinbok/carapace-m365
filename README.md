@@ -18,7 +18,8 @@ Connect OpenClaw to Microsoft 365 through Microsoft Graph with the
 - Search, organize and send Outlook mail and manage Inbox rules.
 - Schedule meetings and share family calendars with private events masked.
 - Track tasks and complete them in Microsoft To Do.
-- Find, read and organize OneDrive files.
+- Find and organize OneDrive files, inspect versions and check visible sharing permissions.
+- Search and read OneNote text, create pages and append notes.
 - Connect multiple accounts with a separate agent for each person.
 - Use the token broker to refresh credentials and receive Inbox notifications through webhooks.
 - Limit Microsoft Graph permissions and require approval for sensitive actions.
@@ -97,7 +98,7 @@ for each login. Keep it private and outside version control. For browser
 sign-in, omit `--device-code` and retain `--token-file`. See [security notes](SECURITY.md).
 
 The default feature list is `Calendars.ReadWrite,Mail.ReadWrite,Mail.Send,Tasks.ReadWrite`.
-OneDrive and Outlook Inbox rules are separate opt-ins. Login checks that
+OneDrive, OneNote and Outlook Inbox rules are separate opt-ins. Login checks that
 Microsoft granted every requested delegated scope before saving anything.
 Use the bundled public client only with `consumers`. Work and mixed tenants
 require your own app. Give each direct-mode work profile a separate
@@ -356,12 +357,16 @@ Choose the narrowest delegated permission that supports the desired operation.
 | `Calendars.ReadWrite` | Create, update, delete events or meetings; also enables reads | `Calendars.ReadWrite` |
 | `Tasks.Read` | Read Microsoft To Do lists/tasks | `Tasks.Read` |
 | `Tasks.ReadWrite` | Create, update, complete, or delete tasks; also enables reads | `Tasks.ReadWrite` |
-| `Files.Read` | List, search, inspect, read text, or download OneDrive content | `Files.Read` |
+| `Files.Read` | List, search, inspect versions and sharing, read text or download files | `Files.Read` |
 | `Files.ReadWrite` | Upload, create, move, rename, or delete OneDrive content; also enables reads | `Files.ReadWrite` |
+| `Notes.Create` | Discover notebooks and sections and create OneNote pages | `Notes.Create` |
+| `Notes.Read` | Discover notebooks, sections and pages, read and search OneNote text | `Notes.Read` |
+| `Notes.ReadWrite` | Append plain text to a OneNote page | `Notes.ReadWrite` |
 | Login-only | Receive a reusable refresh token during login | `offline_access` |
 
-A ReadWrite feature enables the corresponding read tools. Login requests
-both scope names. `Mail.Send` and `Calendars.ReadBasic` stay independent. Feature spelling is
+Outside OneNote, a ReadWrite feature enables the corresponding read tools.
+Login requests both scope names. The three OneNote features, `Mail.Send`
+and `Calendars.ReadBasic` stay independent. Feature spelling is
 case-insensitive. The local mail store search requires the `Mail.Read`
 feature and a configured store but uses no Graph token. That search and
 meeting creation remain default-account only. Mailbox settings grants
@@ -417,7 +422,7 @@ variables, defaults and examples.
 
 ## Tools
 
-The [tool reference](docs/TOOLS.md) lists all 70 tools and their requirements.
+The [tool reference](docs/TOOLS.md) lists all 79 tools and their requirements.
 [Optional tools](docs/TOOLS.md#optional-mail-contacts-and-to-do-tools) add
 contact and phone lookup, conversations, dated follow-ups and reply checks,
 linked tasks, checklists and reviewed draft editing and submission.
@@ -437,7 +442,8 @@ to save an unsent reply with the quoted thread. Both work with `Mail.ReadWrite` 
 | [Inbox rules](docs/TOOLS.md#outlook-inbox-rules) | Inspect and manage rules with separate mailbox permissions |
 | [Calendars](docs/TOOLS.md#outlook-mail-calendar-and-task-tools) | Check availability, schedule meetings and manage events |
 | [Microsoft To Do](docs/TOOLS.md#outlook-mail-calendar-and-task-tools) | List, create, update, complete and delete tasks |
-| [OneDrive](docs/TOOLS.md#onedrive-tools) | Find, read, transfer and organize files when enabled |
+| [OneDrive](docs/TOOLS.md#onedrive-tools) | Manage files and optionally inspect versions and sharing without returning sharing URLs |
+| [OneNote](docs/TOOLS.md#optional-onenote-tools) | Discover notebooks, sections and pages, search and read text, create pages or append text |
 
 ## Token and state behavior
 

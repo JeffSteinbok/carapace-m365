@@ -192,7 +192,7 @@ function policyPath(value: string): string {
   return normalizeDrivePath(decoded.normalize("NFC")).toLowerCase();
 }
 
-function deniedPaths(config: OutlookConfig): string[] {
+export function deniedPaths(config: Pick<OutlookConfig, "oneDriveDeniedPaths">): string[] {
   let paths: unknown = config.oneDriveDeniedPaths;
   if (paths === undefined) return [];
   // Standalone CLI configuration arrives as strings. Only accept a JSON array.
@@ -213,12 +213,19 @@ function assertPathAllowed(path: string, denied: string[]): void {
   }
 }
 
+// Reject known exclusions (including a root deny) before authentication.
+// Item IDs still require a Graph ancestry check before releasing data.
+function preflightPath(config: OutlookConfig, path?: string): string[] {
+  const denied = deniedPaths(config);
+  if (denied.length) assertPathAllowed(path ?? "", denied);
+  return denied;
+}
+
 const SELECT = "id,name,size,webUrl,createdDateTime,lastModifiedDateTime,file,folder,parentReference,remoteItem,root,deleted";
 
 async function checkedItem(config: OutlookConfig, token: string, address: DriveAddress): Promise<DriveItem> {
   validateAddress(address);
-  const denied = deniedPaths(config);
-  if (denied.length && address.path !== undefined) assertPathAllowed(address.path, denied);
+  const denied = preflightPath(config, address.path);
   const item = await graphJson<DriveItem>("GET", `${itemPath(address)}?$select=${SELECT}`, token);
   if (typeof item?.id !== "string" || !item.id || item.id !== item.id.trim() ||
       (address.item_id && item.id !== address.item_id.trim())) {
@@ -283,8 +290,7 @@ function permissionSummary(row: Record<string, unknown>) {
 async function history(config: OutlookConfig, token: () => Promise<string>, params: Static<typeof historyParams>,
   resource: "versions" | "permissions") {
   validateAddress(params, false);
-  const denied = deniedPaths(config);
-  if (denied.length) assertPathAllowed(params.path ?? "", denied);
+  const denied = preflightPath(config, params.path);
   const access = await token();
   const item = await checkedItem(config, access, params);
   if (item.remoteItem || item.deleted || (!item.file && !item.folder) || (resource === "versions" && (!item.file || item.folder))) {
@@ -340,7 +346,7 @@ async function drivePages(config: OutlookConfig, params: DrivePage, resource: st
   if (params.cursor !== undefined && (!cursor || cursor.scope !== scope || cursor.expires <= Date.now())) {
     throw new Error("Invalid or expired OneDrive cursor. Restart enumeration.");
   }
-  const protectedMode = deniedPaths(config).length > 0;
+  const protectedMode = preflightPath(config, folder?.path).length > 0;
   const token = await getGraphAccessToken(config, filesReadScopes(config));
   if (folder && protectedMode) {
     const item = await checkedItem(config, token, folder);
@@ -390,12 +396,14 @@ export async function searchOneDrive(config: OutlookConfig, params: { query: str
 
 export async function getOneDriveMetadata(config: OutlookConfig, params: DriveAddress): Promise<unknown> {
   validateAddress(params);
+  preflightPath(config, params.path);
   const token = await getGraphAccessToken(config, filesReadScopes(config));
   return formatItem(await checkedItem(config, token, params));
 }
 
 async function fileContent(config: OutlookConfig, params: DriveAddress, maxBytes: number, textOnly = false): Promise<{ item: DriveItem; body: Buffer }> {
   validateAddress(params, false);
+  preflightPath(config, params.path);
   const token = await getGraphAccessToken(config, filesReadScopes(config));
   const item = await checkedItem(config, token, params);
   if (!item.file || item.folder || item.remoteItem) throw new Error("Expected a local OneDrive file");

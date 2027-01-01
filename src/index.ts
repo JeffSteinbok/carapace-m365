@@ -3,11 +3,11 @@
  */
 
 import {
-  ACCESS_CONFIG_SCHEMA,
   canAccess,
+  formatResult,
+  type HostToolContext,
+  type PluginTool,
   definePlugin,
-  secretInputSchema,
-  type ResolvedPluginConfig,
   isSenderInGroup,
   type AccessConfig,
   type AccessOp,
@@ -15,27 +15,16 @@ import {
   type PluginEntry,
   type ToolCallContext,
 } from "carapace-plugin-sdk";
-import { draftTools } from "./drafts.js";
-import { calendarTools } from "./calendar-tools.js";
-import { mailboxTools } from "./mailbox-tools.js";
-import { oneNoteTools } from "./onenote.js";
-import { toolScopes, type ToolScopes } from "./optional-tool.js";
-import { mailAndTaskTools } from "./mail-and-tasks.js";
-import { withCliParams } from "./cli.js";
-import { mailSignatureSchema, type MailSignature } from "./mail-signature.js";
-import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext, type TransferRoots } from "./local-file.js";
+import { isDeepStrictEqual } from "node:util";
+import { asCliTool, cliSchema, operatorConfig } from "./cli.js";
+import { accountSchema, configSchema, mailAttachmentAccess, validateAccounts, type Accounts } from "./accounts.js";
+import { eligible, operationGrant, optionalTools, TOOL_REQUIRED_FEATURE, type Mode } from "./policy.js";
+import { type MailSignature } from "./mail-signature.js";
+import { checkIsolation, isPublicationDirectory, MAIL_COUNT_LIMIT, type TransferContext } from "./local-file.js";
 import { Type, type Static, type TObject } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import packageJson from "../package.json" with { type: "json" };
-import {
-  DEFAULT_TOKEN_BROKER_URL,
-  PERSONAL_CLIENT_ID,
-  validateBrokerUrl,
-  M365_FEATURES,
-  isM365FeatureEnabled,
-  parseM365Features,
-  type M365Feature,
-} from "@carapace/m365-graph-auth";
+import { PERSONAL_CLIENT_ID } from "@carapace/m365-graph-auth";
 import {
   fetchCalendar,
   createEvent,
@@ -68,7 +57,6 @@ import {
 } from "./handlers.js";
 import {
   createOneDriveFolder,
-  driveHistoryTools,
   deleteOneDriveItem,
   downloadOneDriveFile,
   getOneDriveMetadata,
@@ -78,7 +66,7 @@ import {
   readOneDriveFile,
   uploadOneDriveFile,
 } from "./onedrive.js";
-import { inboxRuleAccess, ruleTools, runInboxRule } from "./inbox-rules.js";
+import { ruleTools, runInboxRule } from "./inbox-rules.js";
 import { calendarEventPath } from "./graph-url.js";
 import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
 
@@ -90,6 +78,7 @@ import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
  * M365_CLIENT_ID to point at your own registration.
  */
 export const DEFAULT_CLIENT_ID = PERSONAL_CLIENT_ID;
+export { TOOL_REQUIRED_FEATURE };
 
 // Filesystem exceptions can expose private paths from a sibling account
 // while checking the complete set of roots. Keep those details off the tool.
@@ -99,18 +88,6 @@ function transferError(error: unknown) {
 }
 
 const transferContext = Symbol("transferContext");
-const privateRoot = (description: string) => Type.Optional(Type.String({ minLength: 1, description }));
-const mailAttachmentAccess = Type.Object({
-  agent: Type.String({ minLength: 1 }),
-  actions: Type.Array(Type.Union([Type.Literal("draft"), Type.Literal("send")]), { minItems: 1, uniqueItems: true }),
-  directories: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, uniqueItems: true }),
-  senderGroup: Type.Optional(Type.String({ minLength: 1 })),
-  sessionKey: Type.Optional(Type.String({ minLength: 1 })),
-}, {
-  additionalProperties: false,
-  description: "Allow one agent to attach reports by absolute path for the selected mail actions, without per-file approval.",
-});
-
 function permittedReportDirectories(
   policy: Static<typeof mailAttachmentAccess> | undefined, tool: string, ctx: ToolCallContext,
 ): string[] {
@@ -126,20 +103,6 @@ function permittedReportDirectories(
   return policy.directories.filter(dir => direct || !isPublicationDirectory(dir));
 }
 
-const fileSourceConfig = {
-  mailSignature: Type.Optional(mailSignatureSchema),
-  mailAttachmentAccess: Type.Optional(mailAttachmentAccess),
-  localTransfers: Type.Optional(Type.Object({
-    draftRoot: privateRoot("Private absolute directory enabling approved draft attachments."),
-    sendRoot: privateRoot("Private absolute directory enabling approved sent attachments."),
-    uploadRoot: privateRoot("Private absolute directory enabling approved OneDrive uploads."),
-    downloadRoot: privateRoot("Private OneDrive download directory, absolute or relative to the calling agent's workspace."),
-    approvalDirectory: privateRoot("Private host-only directory of single-use outbound file references."),
-  }, { additionalProperties: false })),
-  localFileRoots: Type.Optional(Type.Array(Type.String(), {
-    description: "Deprecated and ignored. Configure localTransfers separately for each account.",
-  })),
-};
 const signatureOptions = {
   signature: Type.Optional(Type.String({ description: "Override the account signature using the body format." })),
   omit_signature: Type.Optional(Type.Boolean({ description: "Skip both the account signature and any override." })),
@@ -150,81 +113,18 @@ const mailAttachments = Type.Optional(Type.Array(Type.Union([
   Type.String({ pattern: "^(?:/|[A-Za-z]:[\\\\/])", description: "Absolute report path expressly allowed for this account, agent and mail action." }),
 ]), { maxItems: MAIL_COUNT_LIMIT, uniqueItems: true }));
 
-const accountAlias = Type.String({
-  pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
-  description: "Opt in to showing this public account label and the required feature in tools and results.",
-});
-const optionalTools = [...mailAndTaskTools, ...draftTools, ...calendarTools, ...mailboxTools, ...driveHistoryTools, ...oneNoteTools];
-const optionalFeatures = Object.fromEntries(optionalTools.map(t => [t.name, t.scopes])) as
-  Record<typeof optionalTools[number]["name"], ToolScopes>;
-const optionalNames = Object.keys(optionalFeatures);
-const accountOptions = {
-  maskPrivateFamilyEvents: Type.Optional(Type.Boolean()),
-  optionalTools: Type.Optional(Type.Array(Type.String({ enum: optionalNames }), {
-    uniqueItems: true,
-    description: "Explicitly enable individual additional tools for this account. Their Graph features are also required. CLI accepts comma-separated names.",
-  })),
-  accountAlias: Type.Optional(accountAlias),
-  oneDriveDeniedPaths: Type.Optional(Type.Array(Type.String(), { description: "Denied OneDrive paths and descendants. Enables fail-closed reads and disables OneDrive writes." })),
-  inboxRuleAccess: Type.Optional(inboxRuleAccess),
-  allowCalendarDeletion: Type.Optional(Type.Boolean({
-    description: "Allow this account to delete or cancel calendar events. Defaults to false.",
-  })),
-  attachmentSaveDirectory: Type.Optional(Type.String({
-    description: "Existing private absolute directory where this account may save new Outlook attachment files.",
-  })),
-};
-
-const featureList = Type.Array(Type.String(), {
-  description: "Local feature selectors using Graph spelling. Contacts, files, OneNote and Inbox rules require opt-in. " +
-    "These do not grant consent. Supported values include " + M365_FEATURES.join(", ") + ".",
-});
-
-const accountSchema = Type.Object({
-  ...accountOptions,
-  ...fileSourceConfig,
-  agents: Type.Array(Type.String(), { minItems: 1 }),
-  tokenBrokerUrl: Type.String({ minLength: 1 }),
-  tokenBrokerSecret: secretInputSchema(Type.String({ minLength: 1 })),
-  features: featureList,
-  familyCalendarNames: Type.Optional(Type.Array(Type.String())),
-  personalCalendarNames: Type.Optional(Type.Array(Type.String())),
-  access: Type.Optional(Type.Unsafe<AccessConfig>(ACCESS_CONFIG_SCHEMA)),
-});
-
 const createBaseEntry = definePlugin({
   id: "m365",
   name: "Microsoft 365",
   description: packageJson.description,
-
-  configContracts: { secretInputs: { paths: [{ path: "clientSecret" }, { path: "refreshToken" }, { path: "tokenBrokerSecret" }, { path: "accounts.*.tokenBrokerSecret" }] } },
-  configSchema: Type.Object({
-    ...accountOptions,
-    ...fileSourceConfig,
-    accounts: Type.Optional(Type.Record(Type.String(), accountSchema)),
-    defaultAgents: Type.Optional(Type.Array(Type.String(), { uniqueItems: true })),
-    clientId: Type.Optional(Type.String({ description: "Microsoft OAuth client ID" })),
-    clientSecret: Type.Optional(secretInputSchema(Type.String({ description: "Microsoft OAuth client secret" }))),
-    refreshToken: Type.Optional(secretInputSchema(Type.String({ description: "Microsoft OAuth refresh token" }))),
-    directTokenStatePath: Type.Optional(Type.String({ description: "Direct-mode refresh-token state path" })),
-    tenant: Type.Optional(Type.String({ description: "Microsoft OAuth tenant (default: consumers)" })),
-    tokenBrokerUrl: Type.Optional(Type.String({ description: "Authoritative Microsoft 365 token broker URL" })),
-    tokenBrokerSecret: Type.Optional(secretInputSchema(Type.String({ description: "Bearer secret used to authenticate to the token broker" }))),
-    features: Type.Optional(featureList),
-    personalCalendarNames: Type.Optional(
-      Type.Array(Type.String(), { description: "Additional personal calendar names to match." }),
-    ),
-    familyCalendarNames: Type.Optional(
-      Type.Array(Type.String(), { description: "Additional family calendar names to match." }),
-    ),
-    access: Type.Optional(Type.Unsafe<AccessConfig>({
-      ...ACCESS_CONFIG_SCHEMA,
-      description:
-        "Per-calendar read/write access keyed on agent and verified sender. " +
-        'Calendar ids: "personal", "family". Example: { "calendars": { "family": { "read": ["*"], "write": ["*"] } } }. ' +
-        "Omit to allow every caller; once access.calendars is set, unlisted calendars are denied.",
-    })),
-  }),
+  configContracts: { secretInputs: { paths: [
+    { path: "accounts.*.clientSecret" },
+    { path: "accounts.*.refreshToken" },
+    { path: "accounts.*.tokenBrokerSecret" },
+  ] } },
+  // Each handler sees only the authorized account. The public entry below
+  // publishes and validates the complete accounts schema.
+  configSchema: accountSchema,
 
   tools: (tool) => [
     ...ruleTools.map(({ operation, parameters, description }) => tool({
@@ -807,7 +707,7 @@ const createBaseEntry = definePlugin({
     tool({
       name: "m365_mail_search_store",
       label: "Outlook Search Store",
-      description: "Query the local SQLite mail cache for fast message lookup without hitting the Graph API. Returns graph_id (for reply/forward), internet_message_id (for threading), sender, subject, and date. Only available when M365_MAIL_STORE_PATH is configured.",
+      description: "Query the local SQLite mail cache for fast message lookup without hitting the Graph API. Returns graph_id (for reply/forward), internet_message_id (for threading), sender, subject, and date. Requires a private account mail store.",
       parameters: Type.Object({
         graph_id: Type.Optional(Type.String({ description: "Look up a single message by Microsoft Graph ID (takes priority over search filters, returns one row or null)." })),
         sender_email: Type.Optional(Type.String({ description: "Filter by sender email address." })),
@@ -816,12 +716,12 @@ const createBaseEntry = definePlugin({
         before: Type.Optional(Type.String({ description: "ISO datetime upper bound for received_at." })),
         limit: Type.Optional(Type.Integer({ description: "Maximum number of results to return (default 20, max 50)." })),
       }),
-      async execute({ graph_id, sender_email, subject_contains, since, before, limit }) {
+      async execute({ graph_id, sender_email, subject_contains, since, before, limit }, config) {
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) return { error: "Invalid mail store limit" };
         const max = Math.min(limit ?? 20, 50);
-        const storePath = process.env.M365_MAIL_STORE_PATH?.trim();
+        const storePath = config.mailStorePath;
         if (!storePath) {
-          return { error: "Mail store is not configured (M365_MAIL_STORE_PATH not set)" };
+          return { error: "Mail store is not configured" };
         }
         // Dynamic import avoids bundling node:sqlite into the plugin bundle;
         // node:sqlite is a Node built-in (v22+) that must stay external.
@@ -1040,13 +940,37 @@ const createBaseEntry = definePlugin({
   ].map((definition) => ({
     ...definition,
     async execute(params, rawConfig, ctx) {
-      const config = rawConfig as Parameters<typeof selectAccount>[0];
+      const { accounts, mode, showAlias } = rawConfig as Routing;
       try {
-        const { account, selected, diagnostics } = toolRoute(config, ctx.agentId, definition.name);
+        if (mode === "plugin" && !ctx.agentId) throw new Error("An authenticated agent context is required");
         const fields = (definition.parameters as TObject).properties;
         if (!params || typeof params !== "object" || Array.isArray(params) ||
-            Object.keys(params).some(key => !Object.hasOwn(fields, key))) {
-          return { error: "Unsupported tool argument. Account and sender come from the host." };
+            Object.keys(params).some(key => key !== "account" && !Object.hasOwn(fields, key))) {
+          return { error: "Unsupported tool argument. Agent and sender come from the host." };
+        }
+        const choices = eligible(accounts, ctx.agentId, definition.name, mode);
+        const explicit = Object.hasOwn(params, "account");
+        if (!explicit && choices.length > 1) {
+          return { error: "Specify account. Eligible accounts: " + choices.map(choice => choice.alias).join(", ") };
+        }
+        const choice = explicit ? choices.find(option => option.alias === params.account) : choices[0];
+        if (!choice || (explicit && mode === "environment")) return { error: "Account unavailable for this operation" };
+        const { alias, access, account, features } = choice;
+        const diagnostics = mode !== "environment" || showAlias ? { alias, access } : undefined;
+        // Keep routing metadata off the wire, including optional tools that
+        // validate additionalProperties and digest the original arguments.
+        params = { ...params };
+        delete params.account;
+        const selected = {
+          ...account, features, accountId: alias,
+          maskPrivateFamilyEvents: account.maskPrivateFamilyEvents ?? true,
+          access: account.access ?? (mode === "environment" ? undefined : { calendars: {
+            personal: { read: ["*" as const] }, family: { read: ["*" as const] },
+          } }),
+        };
+        if ((definition.name === "m365_calendars_update_event" || definition.name === "m365_calendars_delete_event") &&
+            selected.access && !Object.keys(selected.access.calendars).some(key => !calendarDenied(selected.access, key, "write", ctx))) {
+          return { error: "Access denied. No writable calendars for this caller." };
         }
         if (params.calendar !== undefined && !Value.Check(fields.calendar, params.calendar)) {
           return { error: "Invalid calendar selection" };
@@ -1060,19 +984,20 @@ const createBaseEntry = definePlugin({
           return await invoke(selected);
         }
         // Only pass file policies into the transfer layer, never sibling credentials.
-        const accounts = [config, ...Object.values(config.accounts ?? {})].map(
-          ({ localTransfers, attachmentSaveDirectory, mailAttachmentAccess, mailSignature }) => ({
+        const storage = Object.values(accounts).map(
+          ({ localTransfers, attachmentSaveDirectory, mailAttachmentAccess, mailSignature, directTokenStatePath, mailStorePath }) => ({
+            directTokenStatePath, mailStorePath,
             localTransfers, attachmentSaveDirectory, reportDirectories: mailAttachmentAccess?.directories,
             signatureFile: typeof mailSignature === "object" && mailSignature && "file" in mailSignature ? mailSignature.file : undefined,
           }),
         );
         const scope: TransferContext = {
-          account: account ? `accounts.${account.id}` : "default",
+          account: `accounts.${alias}`,
           agent: ctx?.agentId,
           workspace: ctx?.workspaceDir,
           roots: selected.localTransfers,
           reportDirectories: permittedReportDirectories(selected.mailAttachmentAccess, definition.name, ctx),
-          accounts: [...accounts, { directTokenStatePath: directStatePath(config) }],
+          accounts: storage,
         };
         if (definition.name === "m365_mail_save_attachments") {
           await checkIsolation(scope.accounts, scope.workspace);
@@ -1086,191 +1011,111 @@ const createBaseEntry = definePlugin({
   })),
 });
 
-export const TOOL_REQUIRED_FEATURE = {
-  ...optionalFeatures,
-  m365_mail_list_inbox: "Mail.Read",
-  m365_mailbox_rules_create: "MailboxSettings.ReadWrite",
-  m365_mailbox_rules_delete: "MailboxSettings.ReadWrite",
-  m365_mailbox_rules_disable: "MailboxSettings.ReadWrite",
-  m365_mailbox_rules_enable: "MailboxSettings.ReadWrite",
-  m365_mailbox_rules_get: "MailboxSettings.Read",
-  m365_mailbox_rules_list: "MailboxSettings.Read",
-  m365_mailbox_rules_update: "MailboxSettings.ReadWrite",
-  m365_mail_search: "Mail.Read",
-  m365_mail_read: "Mail.Read",
-  m365_mail_save_attachments: "Mail.Read",
-  m365_mail_save_draft: "Mail.ReadWrite",
-  m365_mail_save_reply_draft: "Mail.ReadWrite",
-  m365_mail_save_reply_all_draft: "Mail.ReadWrite",
-  m365_mail_send: "Mail.Send",
-  m365_mail_reply: "Mail.Send",
-  m365_mail_forward: "Mail.Send",
-  m365_mail_move: "Mail.ReadWrite",
-  m365_mail_flag: "Mail.ReadWrite",
-  m365_mail_mark: "Mail.ReadWrite",
-  m365_mail_label: "Mail.ReadWrite",
-  m365_mail_delete: "Mail.ReadWrite",
-  m365_mail_manage_folders: "Mail.ReadWrite",
-  m365_tasks_list_task_lists: "Tasks.Read",
-  m365_tasks_list: "Tasks.Read",
-  m365_tasks_create: "Tasks.ReadWrite",
-  m365_tasks_update: "Tasks.ReadWrite",
-  m365_tasks_complete: "Tasks.ReadWrite",
-  m365_tasks_delete: "Tasks.ReadWrite",
-  m365_calendars_fetch: "Calendars.Read",
-  m365_calendars_create_event: "Calendars.ReadWrite",
-  m365_calendars_update_event: "Calendars.ReadWrite",
-  m365_calendars_delete_event: "Calendars.ReadWrite",
-  m365_calendars_create_meeting: "Calendars.ReadWrite",
-  m365_calendars_query_events: "Calendars.Read",
-  m365_files_read: "Files.Read",
-  m365_files_list: "Files.Read",
-  m365_files_search: "Files.Read",
-  m365_files_metadata: "Files.Read",
-  m365_files_download: "Files.Read",
-  m365_files_upload: "Files.ReadWrite",
-  m365_files_create_folder: "Files.ReadWrite",
-  m365_files_move: "Files.ReadWrite",
-  m365_files_delete: "Files.ReadWrite",
-  m365_mail_search_store: "Mail.Read",
-} as const satisfies Record<string, M365Feature | ToolScopes>;
+type Routing = { accounts: Accounts; mode: Mode; showAlias?: boolean };
 
-function configuredFeatures(config: Record<string, unknown> | undefined): M365Feature[] {
-  if (config && Object.prototype.hasOwnProperty.call(config, "features")) {
-    if (config.features == null) throw new Error("Specify an explicit Microsoft 365 feature list");
-    return parseM365Features(config.features as readonly unknown[]);
-  }
-  const envFeatures = process.env.M365_FEATURES?.trim();
-  return parseM365Features(envFeatures || undefined);
-}
-
-type MappedAccount = ResolvedPluginConfig<import("@sinclair/typebox").Static<typeof accountSchema>>;
-
-type RoutingConfig = {
-  optionalTools?: string[] | string;
-  accounts?: Record<string, MappedAccount>;
-  defaultAgents?: string[];
-  accountAlias?: string;
-  directTokenStatePath?: string;
-  access?: AccessConfig;
-  tokenBrokerUrl?: string;
-  tokenBrokerSecret?: string;
-  localTransfers?: TransferRoots;
-  mailAttachmentAccess?: Static<typeof mailAttachmentAccess>;
-  mailSignature?: MailSignature;
-  attachmentSaveDirectory?: string;
+type RuntimeConfig = {
+  plugins?: {
+    enabled?: boolean;
+    allow?: string[];
+    deny?: string[];
+    entries?: { m365?: { enabled?: boolean; config?: unknown } };
+  };
 };
 
-function brokerKey(url: string) {
-  return validateBrokerUrl(url).replace(/\/$/, "");
+function runtimeReader(host: HostToolContext) {
+  // Never fall back to an older snapshot if the live source disappears.
+  if (host.getRuntimeConfig) return () => host.getRuntimeConfig?.();
+  if (host.runtimeConfig !== undefined) return () => host.runtimeConfig;
+  // Some hosts only supply sender groups in config.
+  if (host.config && typeof host.config === "object" && "plugins" in host.config) return () => host.config;
 }
 
-function selectAccount(config: RoutingConfig, agentId?: string) {
-  if (!config.accounts && !config.defaultAgents) return;
-  if (!agentId) throw new Error("An authenticated agent context is required");
-  const entries = Object.entries(config.accounts ?? {});
-  const matches = entries.filter(([, account]) => Array.isArray(account.agents) && account.agents.includes(agentId));
-  const useDefault = config.defaultAgents?.includes(agentId);
-  if (matches.length + Number(!!useDefault) !== 1) {
-    throw new Error("Agent requires exactly one Microsoft 365 account assignment");
-  }
-  const [id, account] = matches[0] ?? [];
-  if (account && (!Array.isArray(account.features) || !account.tokenBrokerSecret?.trim() || !account.tokenBrokerUrl?.trim())) {
-    throw new Error("Mapped Microsoft 365 accounts require explicit features and their own broker URL and secret");
-  }
-  const fallback = brokerSettings(config);
-  const broker = account ?? fallback;
-  if (broker.tokenBrokerUrl) {
-    const url = brokerKey(broker.tokenBrokerUrl.trim());
-    const others = entries.filter(([key]) => key !== id).map(([, sibling]) => sibling);
-    const siblings = useDefault ? others : [...others, fallback];
-    if (siblings.some(other =>
-      (other.tokenBrokerUrl && brokerKey(other.tokenBrokerUrl.trim()) === url) ||
-      (other.tokenBrokerSecret && other.tokenBrokerSecret.trim() === broker.tokenBrokerSecret.trim()))) {
-      throw new Error("Microsoft 365 accounts require isolated broker routes and credentials");
-    }
-  }
-  if (!account) return;
+function runtimeAllows(root: unknown, snapshot: unknown): boolean {
+  const plugins = (root as RuntimeConfig | undefined)?.plugins;
+  const current = plugins?.entries?.m365;
+  if (!plugins || !current || plugins.enabled === false || current.enabled === false) return false;
+  const isM365 = (id: string) => id.trim().toLowerCase() === "m365";
+  if (plugins.deny?.some(isM365) || (plugins.allow?.length && !plugins.allow.some(isM365))) return false;
+  return isDeepStrictEqual(snapshot, current.config);
+}
+
+function withAccount(tool: PluginTool, aliases: string[], cli: boolean): PluginTool {
+  const base = tool.parameters as TObject;
+  const description = "Select an eligible account" + (cli ? " with --account" : "") + ": " + aliases.join(", ");
+  const selector = Type.String({ enum: aliases, description });
   return {
-    id,
-    config: {
-      ...account,
-      familyCalendarNames: account.familyCalendarNames ?? [],
-      personalCalendarNames: account.personalCalendarNames ?? [],
-    },
+    ...tool,
+    description: tool.description + " " + description + ".",
+    parameters: Type.Object({
+      ...base.properties,
+      // The CLI handles ambiguity in dispatch so its error can name the choices.
+      account: aliases.length > 1 && !cli ? selector : Type.Optional(selector),
+    }, { additionalProperties: false }),
   };
 }
 
-const defaultOnly = new Set(["m365_mail_search_store", "m365_calendars_create_meeting"]);
-
-function accountAccess(config: RoutingConfig) {
-  const features = configuredFeatures(config);
-  // The SDK passes CLI environment settings as strings. Mapped accounts
-  // use only their own configuration and never inherit default opt-ins.
-  const configured = config.optionalTools;
-  const names = typeof configured === "string" ? configured.split(",").map(value => value.trim()) : configured;
-  const enabled = Array.isArray(names) && names.every(value => optionalNames.includes(value)) ? names : [];
-  return (name: string) => {
-    const required = TOOL_REQUIRED_FEATURE[name as keyof typeof TOOL_REQUIRED_FEATURE];
-    if (!required) return;
-    if (typeof required === "string") return isM365FeatureEnabled(features, required) ? required : undefined;
-    if (enabled.includes(name)) return toolScopes(required, features)?.join(" + ");
-  };
-}
-
-function toolRoute(config: RoutingConfig, agentId: string | undefined, name: string) {
-  const account = selectAccount(config, agentId);
-  const selected = account?.config ?? config;
-  const access = accountAccess(selected)(name);
-  if (!access || (account && defaultOnly.has(name))) {
-    throw new Error("Tool unavailable for this Microsoft 365 account");
-  }
-  if (selected.access !== undefined && (!selected.access || typeof selected.access !== "object" || Array.isArray(selected.access))) {
-    throw new Error("Access control requires trusted host configuration");
-  }
-  if (name.startsWith("m365_calendars_") && selected.access && Object.hasOwn(selected.access, "calendars")) {
-    const calendars = selected.access.calendars;
-    if (!calendars || typeof calendars !== "object" || Array.isArray(calendars)) {
-      throw new Error("Invalid calendar access configuration");
-    }
-  }
-  const alias = selected.accountAlias;
-  if (alias !== undefined && !Value.Check(accountAlias, alias)) throw new Error("Invalid public account alias");
-  return { account, selected, diagnostics: alias ? { alias, access } : undefined };
-}
-
-export function createEntry(): PluginEntry {
+function makeEntry(cli: boolean): PluginEntry {
   const entry = createBaseEntry();
-  const registerAll = entry.register.bind(entry);
   return {
     ...entry,
+    configSchema: cli ? cliSchema : configSchema,
     register(api: PluginApi) {
-      const config = (api.pluginConfig ?? {}) as RoutingConfig;
-      if ((config.accounts !== undefined && (!config.accounts || typeof config.accounts !== "object" || Array.isArray(config.accounts))) ||
-          (config.defaultAgents !== undefined && !Array.isArray(config.defaultAgents))) {
-        throw new Error("Account routing requires trusted host configuration");
+      const input = api.pluginConfig ?? {};
+      let routing: Routing;
+      if (cli) routing = operatorConfig(input);
+      else {
+        validateAccounts(input);
+        routing = { mode: "plugin", accounts: input.accounts };
       }
-      // The SDK registers factories before it knows the agent. Only advertise
-      // candidates for reachable accounts, then filter each factory and call.
-      const primary = (!config.accounts && !config.defaultAgents) || config.defaultAgents?.length
-        ? accountAccess(config) : undefined;
-      const mapped = Object.values(config.accounts ?? {}).filter(a => Array.isArray(a.features)).map(accountAccess);
-      registerAll({
+      const { accounts, mode } = routing;
+      // Freeze authority for this registration. A stale tool must never
+      // silently retarget a write if a different account becomes eligible.
+      const snapshot = cli ? undefined : structuredClone(input);
+      entry.register({
         ...api,
-        registerTool(tool: unknown, opts?: { name?: string }) {
-          const name = opts?.name ?? (tool as { name?: unknown })?.name;
-          if (typeof name !== "string" || !Object.hasOwn(TOOL_REQUIRED_FEATURE, name)) {
+        pluginConfig: routing,
+        registerTool(factory: unknown, opts) {
+          const name = opts?.name;
+          if (!name || !Object.hasOwn(TOOL_REQUIRED_FEATURE, name) || typeof factory !== "function") {
             throw new Error("Microsoft 365 tool is missing a feature policy");
           }
-          if (!primary?.(name) &&
-              (defaultOnly.has(name) || !mapped.some(access => access(name)))) return;
-          api.registerTool(withCliParams(tool, agentId => {
-            try {
-              const { diagnostics } = toolRoute(config, agentId, name);
-              return diagnostics ? ` Account ${diagnostics.alias} requires ${diagnostics.access}.` : "";
-            } catch {
-              return null;
-            }
+          if (cli) {
+            const aliases = eligible(accounts, undefined, name, mode).map(choice => choice.alias);
+            if (!aliases.length) return;
+            const tool: PluginTool = factory();
+            api.registerTool(asCliTool(mode === "profile" ? withAccount(tool, aliases, true) : tool), opts);
+            return;
+          }
+          if (!Object.values(accounts).some(account => Object.keys(account.agents ?? {}).some(
+            agent => operationGrant(account, agent, name, mode)))) return;
+          api.registerTool(new Proxy(factory, {
+            apply(target, receiver, [host]: [HostToolContext?]) {
+              const agentId = typeof host?.agentId === "string" ? host.agentId.trim() : "";
+              if (!host || !agentId || !isDeepStrictEqual(snapshot, api.pluginConfig)) return null;
+              const aliases = eligible(accounts, agentId, name, mode).map(choice => choice.alias);
+              if (!aliases.length) return null;
+              const bound = { ...host, agentId };
+              const readRuntime = runtimeReader(host);
+              const tool: PluginTool = Reflect.apply(target, receiver, [bound]);
+              return {
+                ...withAccount(tool, aliases, false),
+                async execute(...args) {
+                  const stale = () => formatResult({ error: "Microsoft 365 permissions changed. Reload tools." });
+                  if (!isDeepStrictEqual(snapshot, api.pluginConfig)) return stale();
+                  if (!readRuntime) return tool.execute(...args);
+                  let runtimeConfig: unknown;
+                  try {
+                    runtimeConfig = readRuntime();
+                    if (!runtimeAllows(runtimeConfig, snapshot)) return stale();
+                  } catch { return stale(); }
+                  // Resolve sender groups from the same checked snapshot, without a second host read.
+                  const checked: PluginTool = Reflect.apply(target, receiver, [
+                    { ...bound, runtimeConfig, getRuntimeConfig: undefined },
+                  ]);
+                  return checked.execute(...args);
+                },
+              } satisfies PluginTool;
+            },
           }), opts);
         },
       });
@@ -1278,15 +1123,18 @@ export function createEntry(): PluginEntry {
   };
 }
 
+export const createEntry = () => makeEntry(false);
+export const createCliEntry = () => makeEntry(true);
+
 // ---------------------------------------------------------------------------
 // Calendar access control
 // ---------------------------------------------------------------------------
 
 function requireCalendarDeletion(
-  config: { allowCalendarDeletion?: boolean | string },
+  config: { allowCalendarDeletion?: boolean },
   params: { event_id: string; confirm_event_id?: string },
 ): void {
-  if (config.allowCalendarDeletion !== true && config.allowCalendarDeletion !== "true") {
+  if (config.allowCalendarDeletion !== true) {
     throw new Error("Calendar deletion and cancellation are disabled for this account");
   }
   if (params.confirm_event_id !== params.event_id) {
@@ -1315,20 +1163,8 @@ export function calendarDenied(
 // Config resolver
 // ---------------------------------------------------------------------------
 
-const env = (name: string): string => process.env[name]?.trim() || "";
-
-function directStatePath(config: Pick<RoutingConfig, "directTokenStatePath">) {
-  return config.directTokenStatePath?.trim() || env("M365_DIRECT_TOKEN_STATE_PATH") || DEFAULT_DIRECT_TOKEN_STATE_PATH;
-}
-
-function brokerSettings(config: Pick<RoutingConfig, "tokenBrokerSecret" | "tokenBrokerUrl">) {
-  const tokenBrokerSecret = config.tokenBrokerSecret?.trim() || env("M365_TOKEN_BROKER_SECRET");
-  const tokenBrokerUrl = config.tokenBrokerUrl?.trim() || env("M365_TOKEN_BROKER_URL")
-    || (tokenBrokerSecret ? DEFAULT_TOKEN_BROKER_URL : "");
-  return { tokenBrokerUrl, tokenBrokerSecret };
-}
-
 export function resolveConfig(config: {
+  accountId?: string;
   clientId?: string;
   clientSecret?: string;
   refreshToken?: string;
@@ -1345,32 +1181,23 @@ export function resolveConfig(config: {
   familyCalendarNames?: string[];
   maskPrivateFamilyEvents?: boolean | string;
 }): OutlookCalendarConfig {
-  const parseNames = (values: string[] | undefined, key: string): string[] => {
-    if (Array.isArray(values)) return values.map(n => n.trim().toLowerCase()).filter(Boolean);
-    return env(key).split(",").map(n => n.trim().toLowerCase()).filter(Boolean);
-  };
-  const { tokenBrokerSecret, tokenBrokerUrl } = brokerSettings(config);
+  const names = (values?: string[]) => (values ?? []).map(n => n.trim().toLowerCase()).filter(Boolean);
   return {
-    clientId: tokenBrokerUrl ? "" : config.clientId?.trim() || env("M365_CLIENT_ID") || DEFAULT_CLIENT_ID,
-    clientSecret: tokenBrokerUrl ? "" : config.clientSecret?.trim() || env("M365_CLIENT_SECRET"),
-    refreshToken: tokenBrokerUrl ? "" : config.refreshToken?.trim() || env("M365_REFRESH_TOKEN"),
-    directTokenStatePath: directStatePath(config),
-    tenant: tokenBrokerUrl ? "" : config.tenant?.trim() || env("M365_TENANT") || "consumers",
-    tokenBrokerUrl,
-    tokenBrokerSecret,
-    features: configuredFeatures(config),
+    accountId: config.accountId,
+    clientId: config.clientId?.trim() || DEFAULT_CLIENT_ID,
+    clientSecret: config.clientSecret?.trim() || "",
+    refreshToken: config.refreshToken?.trim() || "",
+    directTokenStatePath: config.directTokenStatePath || DEFAULT_DIRECT_TOKEN_STATE_PATH,
+    tenant: config.tenant?.trim() || "consumers",
+    tokenBrokerUrl: config.tokenBrokerUrl || "",
+    tokenBrokerSecret: config.tokenBrokerSecret?.trim() || "",
+    features: config.features ?? [],
     oneDriveDeniedPaths: config.oneDriveDeniedPaths,
     mailSignature: config.mailSignature,
     attachmentSaveDirectory: config.attachmentSaveDirectory,
     transferContext: config[transferContext],
-    maskPrivateFamilyEvents: config.maskPrivateFamilyEvents === "false" ? false : Boolean(config.maskPrivateFamilyEvents),
-    personalCalendarNames: parseNames(
-      config.personalCalendarNames,
-      "M365_PERSONAL_CALENDAR_NAMES",
-    ),
-    familyCalendarNames: parseNames(
-      config.familyCalendarNames,
-      "M365_FAMILY_CALENDAR_NAMES",
-    ),
+    maskPrivateFamilyEvents: config.maskPrivateFamilyEvents === true,
+    personalCalendarNames: names(config.personalCalendarNames),
+    familyCalendarNames: names(config.familyCalendarNames),
   };
 }

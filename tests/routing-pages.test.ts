@@ -1,7 +1,8 @@
+import { fixture, bindTestCaller } from "./account-fixture.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { run } from "carapace-plugin-sdk/cli";
 import type { PluginTool } from "carapace-plugin-sdk";
-import { createEntry } from "../src/plugin.js";
+import { createEntry, createCliEntry } from "../src/plugin.js";
 import { DirectTokenStateStore } from "../src/direct-token-state.js";
 import { GRAPH_BASE } from "../src/graph-url.js";
 import { mockHttpsSeq, type MockResponse } from "./mock-https.js";
@@ -31,8 +32,8 @@ afterEach(() => {
 function registered(config: object) {
   const tools: Record<string, ((host: { agentId: string }) => PluginTool | null) & PluginTool> = {};
   createEntry().register({
-    pluginConfig: { ...config },
-    registerTool(tool, options) { tools[options!.name!] = tool as typeof tools[string]; },
+    pluginConfig: "accounts" in config ? { ...config } : fixture({ ...config }, ["test", "guest"]),
+    registerTool(tool, options) { tools[options!.name!] = bindTestCaller(tool) as typeof tools[string]; },
   });
   return tools;
 }
@@ -47,14 +48,14 @@ async function cli(features: string, ...args: string[]) {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(() => { throw new Error(String(error.mock.lastCall?.[0])); });
   process.argv = ["node", "m365", ...args, "--json"];
-  await run(createEntry(), { binName: "m365", envPrefix: "M365" });
+  await run(createCliEntry(), { binName: "m365", envPrefix: "M365" });
   return JSON.parse(output.mock.lastCall![0]);
 }
 
 it("exposes only the selected agent's tools and safe label, rechecking access on each call", async () => {
-  const office = { ...broker(), agents: ["a"], features: ["Mail.Read"], accountAlias: "Office" };
-  const home = { ...broker(), agents: ["b"], features: ["Mail.Send"], accountAlias: "Home" };
-  const tools = registered({ accounts: { privateId: office, sibling: home } });
+  const office = { ...broker(), agents: { "a": ["*"] }, features: ["Mail.Read"] };
+  const home = { ...broker(), agents: { "b": ["*"] }, features: ["Mail.Send"] };
+  const tools = registered({ accounts: { Office: office, Home: home } });
   expect(tools.m365_calendars_fetch).toBeUndefined();
   expect(tools.m365_mail_search_store).toBeUndefined();
   expect(tools.m365_mail_send({ agentId: "a" })).toBeNull();
@@ -79,17 +80,14 @@ it("exposes only the selected agent's tools and safe label, rechecking access on
   expect(wire).toHaveBeenCalledTimes(2);
 });
 
-it("rejects shared, ambiguous and missing mappings without using default authority", async () => {
-  const a = { ...broker(), agents: ["a"], features: ["Mail.Read"] };
-  const b = { ...broker(), agents: ["b"], features: ["Mail.Read"] };
+it("rejects shared credentials, duplicate routes and missing features at registration", () => {
+  const a = { ...broker(), agents: { a: ["*"] }, features: ["Mail.Read"] };
+  const b = { ...broker(), agents: { b: ["*"] }, features: ["Mail.Read"] };
   const wire = mockHttpsSeq();
-  for (const override of [{ agents: ["a"] }, { tokenBrokerSecret: a.tokenBrokerSecret },
+  for (const override of [{ features: undefined }, { tokenBrokerSecret: a.tokenBrokerSecret },
     { tokenBrokerUrl: a.tokenBrokerUrl.replace("broker.", "BROKER.") + "/" }]) {
-    const tools = registered({ accounts: { a, b: { ...b, ...override } } });
-    expect(tools.m365_mail_list_inbox({ agentId: "a" })).toBeNull();
-    expect((await tools.m365_mail_list_inbox.execute("id", { agentId: "a" })).details).toHaveProperty("error");
+    expect(() => registered({ accounts: { a, b: { ...b, ...override } } })).toThrow(/accounts.b/);
   }
-  expect(Object.keys(registered({ accounts: { bad: { ...a, features: undefined } } }))).toEqual([]);
   expect(wire).not.toHaveBeenCalled();
 });
 
@@ -145,8 +143,8 @@ it.each(["/me/mailFolders/archive/messages", "/users/other/mailFolders/inbox/mes
 );
 
 it("stops OneDrive cycles across calls and denies cursor reuse by a sibling before token lookup", async () => {
-  const a = { ...broker(), agents: ["a"], features: ["Files.Read"] };
-  const b = { ...broker(), agents: ["b"], features: ["Files.Read"] };
+  const a = { ...broker(), agents: { "a": ["*"] }, features: ["Files.Read"] };
+  const b = { ...broker(), agents: { "b": ["*"] }, features: ["Files.Read"] };
   const tool = registered({ accounts: { a, b } }).m365_files_list;
   const link = next("/me/drive/root/children");
   const wire = mockHttpsSeq(grant("Files.Read"), page([], link), page([], link));
@@ -173,7 +171,7 @@ it("denies the bundled app and personal state path for work before any request",
   vi.stubEnv("M365_DIRECT_TOKEN_STATE_PATH", "");
   const wire = mockHttpsSeq();
   for (const [clientId, message] of [["", "own Microsoft app"], ["work-app", "directTokenStatePath"]]) {
-    const tools = registered({ tenant: "organizations", clientId, features: ["Mail.Read"] });
+    const tools = registered({ tenant: "organizations", clientId: clientId || undefined, features: ["Mail.Read"] });
     expect((await tools.m365_mail_list_inbox.execute("id", {})).details)
       .toMatchObject({ error: expect.stringContaining(message) });
   }

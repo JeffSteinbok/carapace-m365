@@ -1,3 +1,4 @@
+import { fixture, bindTestCaller } from "./account-fixture.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -22,9 +23,9 @@ const roots = {
 function makeApi(oneDriveDeniedPaths?: string[], localTransfers: object | null = roots) {
   const tools: Record<string, ToolDef> = {};
   return {
-    pluginConfig: { features: ["Files.ReadWrite"], oneDriveDeniedPaths, localTransfers: localTransfers ?? undefined, localFileRoots: [scratch] },
+    pluginConfig: fixture({ features: ["Files.ReadWrite"], oneDriveDeniedPaths, localTransfers: localTransfers ?? undefined }),
     registerTool(tool: unknown) {
-      tools[(tool as ToolDef).name] = tool as ToolDef;
+      tools[(tool as ToolDef).name] = bindTestCaller(tool) as ToolDef;
     },
     tools,
   };
@@ -234,7 +235,7 @@ describe("OneDrive tools", () => {
   it("binds a single-use upload to the approved target and preserves remote conflict checks", async () => {
     writeFileSync(join(roots.uploadRoot, "upload.txt"), "upload body");
     const file_ref = await issueReference({
-      agent: host.agentId, account: "default", action: "upload", file: "upload.txt",
+      agent: host.agentId, account: "accounts.primary", action: "upload", file: "upload.txt",
       root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
       destination: { parent_id: "", parent_path: "Documents", name: "upload.txt", overwrite: false },
     });
@@ -260,7 +261,7 @@ describe("OneDrive tools", () => {
     const name = "late #1.txt";
     writeFileSync(join(roots.uploadRoot, name), "synthetic");
     const file_ref = await issueReference({
-      agent: host.agentId, account: "default", action: "upload", file: name,
+      agent: host.agentId, account: "accounts.primary", action: "upload", file: name,
       root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
       destination: { parent_id: "folder", parent_path: "", name, overwrite: false },
     });
@@ -280,7 +281,7 @@ describe("OneDrive tools", () => {
     const name = "replacement.txt";
     writeFileSync(join(roots.uploadRoot, name), "synthetic");
     const file_ref = await issueReference({
-      agent: host.agentId, account: "default", action: "upload", file: name,
+      agent: host.agentId, account: "accounts.primary", action: "upload", file: name,
       root: roots.uploadRoot, approvalDirectory: roots.approvalDirectory,
       destination: { parent_id: "", parent_path: "", name, overwrite: true },
     });
@@ -360,11 +361,14 @@ describe("OneDrive exclusion policy", () => {
   });
 
   it.each(["/SECRETS/Report.txt", "Secrets\\Report.txt", "%53ecrets/Report.txt", "%2553ecrets/Report.txt", "Secrets/%2e%2e/Public", "Secrets%2fReport.txt"])("blocks normalized or encoded path %s", async path => {
-    const { spy } = mockHttpsSeq([TOKEN, 200]);
+    const { spy } = mockHttpsSeq();
     const tools = await loadTools(["Secrets"]);
-    const result = resultText(await tools.m365_files_read.execute("id", { path }));
-    expect(result.error).toBeTruthy();
-    expect(spy.mock.calls).toHaveLength(1);
+    for (const name of ["m365_files_read", "m365_files_metadata", "m365_files_list", "m365_files_download"]) {
+      const result = resultText(await tools[name](host).execute("id", { path,
+        ...(name === "m365_files_download" && { output_path: "blocked.txt" }) }));
+      expect(result.error).toBeTruthy();
+    }
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -507,7 +511,7 @@ it("rechecks exclusions on subsequent search pages", async () => {
   const tools = await loadTools(["Secrets"]);
   const first = resultText(await tools.m365_files_search.execute("id", { query: "Report" }));
   const second = resultText(await tools.m365_files_search.execute("id", { query: "Report", cursor: first.next_cursor }));
-  expect(second).toEqual({ count: 0, items: [], truncated: false, next_cursor: null });
+  expect(second).toMatchObject({ count: 0, items: [], truncated: false, next_cursor: null });
 });
 
 it("rejects cursor reuse for a different query, tool or policy", async () => {

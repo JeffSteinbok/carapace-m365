@@ -12,6 +12,25 @@ brokering. It:
 
 Normal shutdown deliberately does **not** delete a valid Graph subscription.
 
+## Plugin v3 and broker policy
+
+A v3 plugin alias is independent of the existing broker account ID. Keep the
+original `/token` or `/token/<id>` route, private bearer secret, application,
+token state, subscription, client state, mail store and notification rules.
+For example, public alias `sam` can continue using `/token/partner`.
+Do not copy plugin `agents` maps into the service. Broker `allowedAgents`
+still controls inbound dispatch. It does not grant interactive tools.
+
+Use `review[].brokerFeatures` from the [offline migration report](../../docs/MIGRATION.md)
+to compare each route’s explicit feature list with the broker’s independent
+configuration. Include the broker lists in the inventory to flag missing or
+excess scopes. The shared feature policy derives the allowed Graph scopes,
+including implied reads. The service checks requested scopes and bearer
+credentials independently. It never accepts a caller-supplied agent or
+plugin feature list on the token endpoint. Protect the secret as authority
+over all enabled account scopes. Review broker changes independently.
+Changing a plugin alias alone needs no new subscription or OAuth grant.
+
 ## Build and run
 
 CI runs on Node 24 with TypeScript 7 and Vitest 5. The optional SQLite mail
@@ -99,7 +118,7 @@ Graph message responses are limited to 8 MiB and attachment responses to
 72 MiB including base64 encoding. Downloads allow 20 attachments, 25 MiB
 per attachment and 50 MiB total per action.
 
-For 2.0, upgrade the broker, plugin, per-account `features`, `M365_FEATURES`
+For the older 1.7 to 2.0 migration, upgrade the broker, plugin, per-account `features`, `M365_FEATURES`
 and consumers together. Follow the [checkout migration agent](../../.github/agents/m365-migrate.agent.md).
 
 ## Trusted forwarders

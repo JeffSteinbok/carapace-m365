@@ -174,6 +174,21 @@ export function expandM365Features(features) {
 }
 
 /**
+ * Expand each side independently. Never let a broader account token or
+ * an agent assignment supply a feature missing from the other side.
+ * @param {readonly unknown[]} features
+ * @param {readonly unknown[] | undefined} assignment
+ * @returns {M365Feature[]}
+ */
+export function effectiveM365Features(features, assignment) {
+  const available = expandM365Features(features);
+  if (!assignment) return [];
+  if (assignment.length === 1 && assignment[0] === "*") return available;
+  const granted = new Set(expandM365Features(assignment));
+  return available.filter(feature => granted.has(feature));
+}
+
+/**
  * @param {readonly unknown[]} features
  * @param {unknown} requiredFeature
  * @returns {boolean}

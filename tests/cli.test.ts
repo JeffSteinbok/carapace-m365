@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { run } from "carapace-plugin-sdk/cli";
-import { createEntry } from "../src/plugin.js";
+import { createCliEntry } from "../src/plugin.js";
 import { mockHttpsSeq } from "./mock-https.js";
 
 vi.mock("../src/handlers.js", async importOriginal => {
@@ -29,7 +29,7 @@ async function cli(...args: string[]) {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(() => { throw new Error(String(error.mock.lastCall?.[0])); });
   process.argv = ["node", "dist/bin/m365.js", ...args, "--json"];
-  await run(createEntry(), { binName: "m365", envPrefix: "M365" });
+  await run(createCliEntry(), { binName: "m365", envPrefix: "M365" });
   return JSON.parse(log.mock.lastCall![0]);
 }
 

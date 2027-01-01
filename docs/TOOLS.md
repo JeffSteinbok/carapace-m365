@@ -1,15 +1,49 @@
 # Tools
 
+> **v3** registers one tool per operation for all accounts. Use the [migration validator](MIGRATION.md) before replacing a v2 configuration.
+
+## Feature and tool matrix
+
+Tool names below omit the common `m365_` prefix. Every operation needs the listed feature on one eligible account and in the caller’s assignment. The right column also requires each exact full name in `optionalTools`. Use [account restrictions](CONFIGURATION.md#account-routing) to narrow access further.
+
+| Feature | Standard operations | Individual opt-ins |
+|---|---|---|
+| `Mail.Read` | mail_list_inbox, mail_search, mail_read, mail_save_attachments, mail_search_store | mail_thread, mail_check_reply, mail_review_draft |
+| `Mail.ReadWrite` | mail_save_draft, mail_save_reply_draft, mail_save_reply_all_draft, mail_move, mail_flag, mail_mark, mail_label, mail_delete, mail_manage_folders | mail_follow_up, mail_edit_draft |
+| `Mail.Send` | mail_send, mail_reply, mail_forward | — |
+| `Mail.Send` and `Mail.Read` | — | mail_send_draft |
+| `Contacts.Read` | — | contacts_search, contacts_lookup_phone |
+| `Calendars.ReadBasic` | — | calendars_free_busy |
+| `Calendars.Read` | calendars_fetch, calendars_query_events | calendars_instances |
+| `Calendars.ReadWrite` | calendars_create_event, calendars_update_event, calendars_delete_event | calendars_create_meeting, calendars_edit, calendars_cancel, calendars_rsvp |
+| `Tasks.Read` | tasks_list_task_lists, tasks_list | tasks_checklist_list |
+| `Tasks.ReadWrite` | tasks_create, tasks_update, tasks_complete, tasks_delete | tasks_checklist_create, tasks_checklist_update, tasks_checklist_delete |
+| `Tasks.ReadWrite` and `Mail.Read` | — | tasks_create_from_mail |
+| `MailboxSettings.Read` | mailbox_rules_get, mailbox_rules_list | mailbox_categories_list, mailbox_get_auto_replies |
+| `MailboxSettings.ReadWrite` | mailbox_rules_create, mailbox_rules_update, mailbox_rules_delete, mailbox_rules_enable, mailbox_rules_disable | mailbox_categories_create, mailbox_categories_update, mailbox_categories_delete, mailbox_schedule_auto_replies, mailbox_disable_auto_replies |
+| `Files.Read` | files_list, files_search, files_metadata, files_read, files_download | files_versions, files_sharing |
+| `Files.ReadWrite` | files_upload, files_create_folder, files_move, files_delete | — |
+| `Notes.Create` or `Notes.Read` | — | notes_notebooks, notes_sections |
+| `Notes.Read` | — | notes_pages, notes_read, notes_search |
+| `Notes.Create` | — | notes_create |
+| `Notes.ReadWrite` | — | notes_append |
+
+Mail, calendar, task, file and mailbox settings writes imply the corresponding full reads. Send, basic availability and the three OneNote features stay independent. A broker can reject any request outside its own grants. The legacy single-account CLI environment retains meeting creation with calendar writes.
+
+The selected account must also permit the requested calendar, verified sender, local file action or path. Inbox rules need a configured agent and sender. Mail store search requires that account’s `mailStorePath` and reads its SQLite cache without Graph. File transfers, event deletion and risky rule changes keep their separate safeguards. Keep the same alias throughout a multi-step operation. Never repeat an uncertain write automatically.
+
 ## Outlook mail, calendar, and task tools
 
 Start the generated CLI with the full command, using hyphens in place of
 underscores. Short names and implicit single-tool commands are rejected.
 Put flags after the command, including `--json`.
 Pass arrays as JSON, including a list of recipients for `--to`. Unknown and
-duplicate flags are rejected. The host supplies account and sender identity.
+duplicate flags are rejected. The host supplies agent and sender identity.
 The `from` argument of `m365_mail_search` only filters results.
-Enable [account diagnostics](CONFIGURATION.md#account-routing) with a public
-alias if you want each tool to show its account and required feature.
+Use `{"account":"sam"}` with other tool arguments or `--account sam` in a
+[private CLI profile](CLI.md#private-multi-account-operator-profiles).
+Omit it only when exactly one account is eligible. Named results include
+[account diagnostics](CONFIGURATION.md#account-routing).
 
 - Mail: `m365_mail_list_inbox`, `m365_mail_search`, `m365_mail_read`,
   `m365_mail_save_attachments`, `m365_mail_send`, `m365_mail_reply`,
@@ -244,15 +278,15 @@ privileged. Ordinary mail features grant no rule tools.
 ```json
 {
   "features": ["Mail.Read", "MailboxSettings.Read"],
+  "agents": { "main": ["Mail.Read", "MailboxSettings.Read"] },
   "inboxRuleAccess": { "agent": "main", "senderGroup": "owner" }
 }
 ```
 
 Both the exact agent and a verified message sender in the named OpenClaw
 group are required. The special group `owner` checks the host's owner flag.
-The CLI and unattended sessions lack this context and are denied. Each mapped
-account using these tools needs its own broker endpoint, secret, feature list
-and rule access.
+The CLI and unattended sessions lack this context and are denied. Each account needs its own authentication settings,
+feature list and rule access.
 Tool factories filter by the assigned account. Calls check access again
 before token lookup. Recognized rules include a `summary` of active
 conditions, exceptions and actions. Check the structured fields for exact

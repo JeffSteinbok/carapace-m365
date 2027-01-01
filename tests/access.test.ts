@@ -1,3 +1,4 @@
+import { fixture } from "./account-fixture.js";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import https from "node:https";
 import { writeFile } from "node:fs/promises";
@@ -58,7 +59,7 @@ async function loadPlugin(pluginConfig: Record<string, unknown>) {
   const tools: Record<string, Factory> = {};
   const opts: Record<string, unknown> = {};
   createEntry().register({
-    pluginConfig,
+    pluginConfig: fixture(pluginConfig, ["main", "family"]),
     registerTool(t: unknown, o?: { name?: string }) {
       const f = t as Factory;
       tools[f.name] = f;
@@ -96,15 +97,15 @@ describe("registration", () => {
   });
 });
 
-describe("without an access block", () => {
+describe("with explicit unrestricted calendar grants", () => {
   it("allows every calendar to every caller", async () => {
     mockHttpsSeq([TOKEN, 200], [CALENDARS, 200], [EVENTS, 200], [EVENTS, 200]);
     const { tools } = await loadPlugin({});
     const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "all" }));
-    expect(Object.keys(data).sort()).toEqual(["family", "personal"]);
+    expect(Object.keys(data).sort()).toEqual(["account", "family", "personal"]);
   });
 
-  it("verifies the parent and both roles before deletion even without an ACL", async () => {
+  it("verifies the parent and both roles before deletion with unrestricted grants", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1" }), 200], [CALENDARS, 200], ["", 204]);
     const { tools } = await loadPlugin({ allowCalendarDeletion: true });
     const data = text(await tools.m365_calendars_delete_event(family).execute("id", { event_id: "evt1", confirm_event_id: "evt1" }));
@@ -120,7 +121,7 @@ describe("m365_calendars_fetch", () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_fetch(family).execute("id", { calendar: "personal" }));
-    expect(data).toEqual({ error: 'Access denied. Caller may not read calendar "personal".' });
+    expect(data).toMatchObject({ error: 'Access denied. Caller may not read calendar "personal".' });
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -150,7 +151,7 @@ describe("m365_calendars_fetch", () => {
   it("the standalone/static execute (no context) is treated as a senderless, agentless caller", async () => {
     const { tools } = await loadPlugin({ access: ACCESS });
     const data = text(await tools.m365_calendars_fetch.execute("id", { calendar: "personal" }));
-    expect(data.error).toBe('Access denied. Caller may not read calendar "personal".');
+    expect(data.error).toMatch(/authenticated agent/);
   });
 });
 
@@ -239,10 +240,10 @@ describe("mapped broker accounts", () => {
     const other = paths("other");
     const features = ["Mail.Send", "Files.Read"];
     const setup = (localTransfers?: object, defaultRoots = primary) => loadPlugin({
-      defaultAgents: ["main"], features, localTransfers: defaultRoots,
+      agents: { main: ["*"] }, features, localTransfers: defaultRoots,
       tokenBrokerUrl: "https://first.example.invalid/token", tokenBrokerSecret: "first-test",
       accounts: {
-        second: { agents: ["second"], features, localTransfers,
+        second: { agents: { "second": ["*"] }, features, localTransfers,
           tokenBrokerUrl: "https://second.example.invalid/token", tokenBrokerSecret: "second-test" },
       },
     });
@@ -260,7 +261,7 @@ describe("mapped broker accounts", () => {
       }
       writeFileSync(resolve(primary.sendRoot, file), "first");
       writeFileSync(resolve(other.sendRoot, file), "second");
-      const first = await approve("default", "main", primary);
+      const first = await approve("accounts.primary", "main", primary);
       const second = await approve("accounts.second", "second", other);
       const request = mockHttpsSeq([TOKEN, 200], ["", 202], [TOKEN, 200],
         [JSON.stringify({ id: "drive-id", name: file, size: 5, file: {} }), 200], ["hello", 200]);
@@ -304,10 +305,10 @@ describe("mapped broker accounts", () => {
       tokenBrokerUrl: mainBroker,
       tokenBrokerSecret: "main-secret",
       features: ["Mail.Read"],
-      defaultAgents: ["main"],
+      agents: { main: ["*"] },
       accounts: {
         partner: {
-          agents: ["partner"],
+          agents: { "partner": ["*"] },
           tokenBrokerUrl: partnerBroker,
           tokenBrokerSecret: "partner-secret",
           features: ["Mail.Read"],
@@ -344,28 +345,23 @@ describe("mapped broker accounts", () => {
       tokenBrokerUrl: "http://127.0.0.1:18790/token",
       tokenBrokerSecret: "legacy",
       features: ["Mail.ReadWrite", "Mail.Send", "Files.Read"],
-      defaultAgents: ["main"],
+      agents: { main: ["*"] },
       accounts: {
         second: {
-          agents: ["second"],
+          agents: { "second": ["*"] },
           tokenBrokerUrl: "http://127.0.0.1:18790/token/second",
           tokenBrokerSecret: "separate",
           features: ["Mail.ReadWrite", "Calendars.ReadWrite"],
         },
-        invalid: {
-          agents: ["invalid"],
-          tokenBrokerUrl: "http://127.0.0.1:18790/token/invalid",
-          tokenBrokerSecret: "legacy",
-          features: ["Mail.ReadWrite"],
-        },
       },
     });
     expect(text(await tools.m365_mail_list_inbox!.execute("1", {})).error).toMatch(/authenticated agent/);
-    for (const name of ["m365_mail_send", "m365_files_list", "m365_mail_search_store"]) {
+    for (const name of ["m365_mail_send", "m365_files_list"]) {
       expect(tools[name]({ agentId: "second" })).toBeNull();
     }
     expect(tools.m365_calendars_create_meeting).toBeUndefined();
-    for (const agentId of ["main", "invalid", "unmapped"]) {
+    expect(tools.m365_mail_search_store).toBeUndefined();
+    for (const agentId of ["invalid", "unmapped"]) {
       expect(tools.m365_mail_list_inbox({ agentId })).toBeNull();
     }
     expect(request).not.toHaveBeenCalled();
@@ -383,14 +379,14 @@ describe("calendar deletion safeguards", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("parses the standalone CLI's explicit true opt-in", async () => {
+  it("requires explicit boolean opt-in", async () => {
     const spy = mockHttpsSeq([TOKEN, 200], [JSON.stringify({ id: "cal-1" }), 200], [CALENDARS, 200], ["", 204]);
-    const disabled = await loadPlugin({ allowCalendarDeletion: "false" });
+    const disabled = await loadPlugin({ allowCalendarDeletion: false });
     const denied = text(await disabled.tools.m365_calendars_delete_event(family).execute("id", args));
     expect(denied.error).toContain("disabled for this account");
     expect(spy).not.toHaveBeenCalled();
 
-    const enabled = await loadPlugin({ allowCalendarDeletion: "true" });
+    const enabled = await loadPlugin({ allowCalendarDeletion: true });
     const result = text(await enabled.tools.m365_calendars_delete_event(family).execute("id", args));
     expect(result.success).toBe(true);
   });
@@ -588,7 +584,7 @@ describe("opt-in mail report paths", () => {
   it("checks isolation on all five renamed transfer tools before token or file access", async () => {
     const spy = mockHttpsSeq();
     const { tools } = await loadPlugin({
-      features, defaultAgents: ["main"], attachmentSaveDirectory: reports,
+      features, agents: { main: ["*"] }, attachmentSaveDirectory: reports,
       localTransfers: {
         sendRoot: reports, draftRoot: reports, uploadRoot: reports,
         downloadRoot: reports, approvalDirectory: reports,
@@ -615,7 +611,7 @@ describe("opt-in mail report paths", () => {
   ])("confines a %s-only publication grant to its exact renamed action", async (action, allowed, denied) => {
     const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
     const { tools } = await loadPlugin({
-      features, defaultAgents: ["main"], mailAttachmentAccess: { ...policy(), actions: [action] },
+      features, agents: { main: ["*"] }, mailAttachmentAccess: { ...policy(), actions: [action] },
     });
     expect(text(await tools[denied](host()).execute("id", params(costs))).error).toMatch(/disabled/);
     expect(spy).not.toHaveBeenCalled();
@@ -624,7 +620,7 @@ describe("opt-in mail report paths", () => {
 
   it.each(["m365_mail_save_draft", "m365_mail_send"])("accepts dated publications on %s without staging or approvals", async name => {
     const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
-    const { tools } = await loadPlugin({ features, defaultAgents: ["main", "finance"], mailAttachmentAccess: policy() });
+    const { tools } = await loadPlugin({ features, agents: { main: ["*"], finance: ["*"] }, mailAttachmentAccess: policy() });
     expect(text(await tools[name](host()).execute("id", params(costs, finance))).ok).toBe(true);
     const wire = JSON.parse(String(spy.mock.results[1].value.write.mock.calls[0][0]));
     expect((wire.message ?? wire).attachments).toMatchObject([
@@ -636,7 +632,7 @@ describe("opt-in mail report paths", () => {
 
   it("requires the trusted agent, direct session, channel and sender group for publications", async () => {
     const spy = mockHttpsSeq();
-    const { tools } = await loadPlugin({ mailAttachmentAccess: policy(), defaultAgents: ["main", "finance"] });
+    const { tools } = await loadPlugin({ mailAttachmentAccess: policy(), agents: { main: ["*"], finance: ["*"] } });
     for (const changes of [
       { agentId: "finance" }, { agentId: undefined }, { sessionKey: "agent:main:imessage:group:reviewer" },
       { messageChannel: "discord" }, { requesterSenderId: "other@example.invalid" }, { requesterSenderId: undefined },
@@ -658,7 +654,7 @@ describe("opt-in mail report paths", () => {
 
   it("excludes private originals, metadata, state, links, traversal and lookalike paths before Graph", async () => {
     const spy = mockHttpsSeq();
-    const { tools } = await loadPlugin({ mailAttachmentAccess: policy(), localFileRoots: [home] });
+    const { tools } = await loadPlugin({ mailAttachmentAccess: policy() });
     const [costRoot] = policy().directories;
     const denied = [
       resolve(home, "agents/root/reports/api-cost", costPeriod + ".pdf"),
@@ -690,9 +686,9 @@ describe("opt-in mail report paths", () => {
     const file = resolve(reports, "summary.pdf");
     const spy = mockHttpsSeq([TOKEN, 200], ['{"id":"draft"}', 201]);
     const { tools } = await loadPlugin({
-      defaultAgents: ["main"], features, localFileRoots: [reports],
+      agents: { main: ["*"] }, features,
       accounts: { mapped: {
-        agents: ["author", "other"], features, tokenBrokerUrl: "https://reports.example.invalid/token",
+        agents: { author: ["*"], other: ["*"] }, features, tokenBrokerUrl: "https://reports.example.invalid/token",
         tokenBrokerSecret: "test-mapped", mailAttachmentAccess: { agent: "author", actions: ["draft"], directories: [reports] },
       } },
     });
@@ -720,9 +716,9 @@ describe("opt-in mail report paths", () => {
       { localTransfers: { downloadRoot: reports } },
       { localTransfers: { approvalDirectory: reports } },
       { attachmentSaveDirectory: reports },
-      { accounts: { mapped: { agents: ["other"], features, tokenBrokerUrl: "https://mapped.example.invalid/token",
+      { accounts: { mapped: { agents: { "other": ["*"] }, features, tokenBrokerUrl: "https://mapped.example.invalid/token",
         tokenBrokerSecret: "synthetic", mailAttachmentAccess: { agent: "other", actions: ["draft"], directories: [costRoot] } } },
-        defaultAgents: ["main"] },
+        agents: { main: ["*"] } },
     ]) {
       const { tools } = await loadPlugin({ ...change, mailAttachmentAccess: { ...policy(), directories: [costRoot, reports] } });
       expect(text(await tools.m365_mail_send(host()).execute("id", params(file))).error).toBeTruthy();

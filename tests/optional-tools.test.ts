@@ -1,7 +1,8 @@
+import { fixture, bindTestCaller } from "./account-fixture.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { run } from "carapace-plugin-sdk/cli";
 import type { PluginTool } from "carapace-plugin-sdk";
-import { createEntry } from "../src/plugin.js";
+import { createEntry, createCliEntry } from "../src/plugin.js";
 import { GRAPH_BASE } from "../src/graph-url.js";
 import { mockHttpsSeq, type MockResponse } from "./mock-https.js";
 
@@ -9,7 +10,7 @@ const argv = process.argv;
 let index = 0;
 function profile(features: string[], optionalTools: string[]) {
   return {
-    features, optionalTools, accountAlias: "Office",
+    features, optionalTools,
     tokenBrokerUrl: "https://broker.example.invalid/token/account-" + ++index,
     tokenBrokerSecret: "mock-broker-secret-" + index,
   };
@@ -18,8 +19,8 @@ function profile(features: string[], optionalTools: string[]) {
 function registered(config: object) {
   const tools: Record<string, PluginTool & ((host: { agentId: string }) => PluginTool | null)> = {};
   createEntry().register({
-    pluginConfig: { ...config },
-    registerTool(tool, options) { tools[options!.name!] = tool as typeof tools[string]; },
+    pluginConfig: "accounts" in config ? { ...config } : fixture({ ...config }, ["test", "guest"]),
+    registerTool(tool, options) { tools[options!.name!] = bindTestCaller(tool) as typeof tools[string]; },
   });
   return tools;
 }
@@ -33,7 +34,7 @@ async function cli(account: ReturnType<typeof profile>, ...args: string[]) {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(() => { throw new Error(String(error.mock.calls[0]?.[0])); });
   process.argv = ["node", "m365", ...args, "--json"];
-  await run(createEntry(), { binName: "m365", envPrefix: "M365" });
+  await run(createCliEntry(), { binName: "m365", envPrefix: "M365" });
   return JSON.parse(out.mock.lastCall![0]);
 }
 
@@ -64,9 +65,9 @@ const draftProfile = () => profile(["Mail.ReadWrite", "Mail.Send"], [review, edi
 
 it("requires each opt-in and all features on one account at registration, factory and call", async () => {
   const wire = mockHttpsSeq();
-  const a = { ...profile(["Mail.Read", "Tasks.Read"], [link, send, review]), agents: ["a"] };
-  const b = { ...profile(["Mail.Send", "Tasks.ReadWrite"], [link, send]), agents: ["b"] };
-  const tools = registered({ ...draftProfile(), accounts: { a, b } });
+  const a = { ...profile(["Mail.Read", "Tasks.Read"], [link, send, review]), agents: { "a": ["*"] } };
+  const b = { ...profile(["Mail.Send", "Tasks.ReadWrite"], [link, send]), agents: { "b": ["*"] } };
+  const tools = registered({ accounts: { a, b } });
   expect(tools[send]).toBeUndefined();
   expect(tools[link]).toBeUndefined();
   expect(tools[edit]).toBeUndefined();
@@ -100,9 +101,9 @@ it("denies invalid dates, target IDs, missing confirmation and CLI command fallb
 });
 
 it("searches only the assigned account's contacts across pages by name and email", async () => {
-  const account = { ...profile(["Contacts.Read"], [search]), agents: ["agent"] };
-  const sibling = { ...profile(["Contacts.Read"], []), agents: ["sibling"] };
-  const tools = registered({ optionalTools: [search], accounts: { account, sibling } });
+  const account = { ...profile(["Contacts.Read"], [search]), agents: { "agent": ["*"] } };
+  const sibling = { ...profile(["Contacts.Read"], []), agents: { "sibling": ["*"] } };
+  const tools = registered({ accounts: { Office: account, sibling } });
   expect(tools[search]({ agentId: "sibling" })).toBeNull();
   const continuation = next("/me/contacts");
   const wire = mockHttpsSeq(grant("Contacts.Read"), page([{ id: "1", displayName: "Other", emailAddresses: [] }], continuation),
@@ -314,8 +315,8 @@ it("refuses even a matching review of a draft with no recipients", async () => {
 });
 
 it("binds a review to one account even with identical draft IDs and content", async () => {
-  const a = { ...draftProfile(), agents: ["a"] };
-  const b = { ...draftProfile(), agents: ["b"] };
+  const a = { ...draftProfile(), agents: { "a": ["*"] } };
+  const b = { ...draftProfile(), agents: { "b": ["*"] } };
   const tools = registered({ accounts: { a, b } });
   const wire = mockHttpsSeq(...snapshot, grant("Mail.Read Mail.Send"), page([]), json(draft));
   const { review_id } = (await tools[review]({ agentId: "a" })!.execute("id", draftId)).details as { review_id: string };

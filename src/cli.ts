@@ -1,6 +1,10 @@
-import type { TObject } from "@sinclair/typebox";
+import { Type, type TObject } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
-import type { PluginTool, HostToolContext } from "carapace-plugin-sdk";
+import type { PluginTool } from "carapace-plugin-sdk";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { DEFAULT_TOKEN_BROKER_URL, parseM365Features } from "@carapace/m365-graph-auth";
+import { DEFAULT_DIRECT_TOKEN_STATE_PATH } from "./direct-token-state.js";
+import { assertAlias, validateAccounts, type Account, type Accounts } from "./accounts.js";
 
 function cliParams(schema: TObject, input: Record<string, unknown>) {
   // The SDK silently discards unknown flags before invoking a tool.
@@ -48,39 +52,93 @@ function cliParams(schema: TObject, input: Record<string, unknown>) {
   return params;
 }
 
-// SDK 3.4 builds CLI tools with no host context and calls execute("cli", params).
-// Bind host factories to the selected account, preserving static SDK metadata.
-export function withCliParams(factory: unknown, describe: (agentId?: string) => string | null) {
-  if (typeof factory !== "function") return factory;
-  return new Proxy(factory, {
-    apply(target, receiver, args) {
-      const host = args[0] as HostToolContext | undefined;
-      const agentId = typeof host?.agentId === "string" ? host.agentId.trim() : undefined;
-      const suffix = describe(agentId);
-      if (suffix === null) return null;
-      // Pin identity while retaining the host's live access-group provider.
-      const bound = host && { ...host, agentId, getRuntimeConfig: host.getRuntimeConfig?.bind(host) };
-      const tool: PluginTool = Reflect.apply(target, receiver, [bound]);
-      tool.description += suffix;
-      if (host) return tool;
-      return {
-        ...tool,
-        execute(id, input, ...rest) {
-          // SDK suffix matching and its single-tool positional fallback can
-          // dispatch a different command. Only an explicit --json=... can
-          // precede the full command without consuming it as a flag value.
-          if (id === "cli") {
-            const command = process.argv.slice(2).find(arg => !arg.startsWith("--json="));
-            if (command?.replaceAll("-", "_") !== tool.name) {
-              throw new Error("Unknown or disabled Microsoft 365 command. Put the full command first.");
-            }
-          }
-          const params = id === "cli"
-            ? cliParams(tool.parameters as TObject, input as Record<string, unknown>)
-            : input;
-          return tool.execute(id, params, ...rest);
-        },
-      } satisfies PluginTool;
+// SDK 3.4 treats every schema property as positional, including optional
+// fields. Account selection must be an explicit flag.
+export function asCliTool(tool: PluginTool): PluginTool {
+  return {
+    ...tool,
+    execute(id, input, ...rest) {
+      const command = process.argv.slice(2).find(arg => !arg.startsWith("--json="));
+      if (command?.replaceAll("-", "_") !== tool.name) {
+        throw new Error("Unknown or disabled Microsoft 365 command. Put the full command first.");
+      }
+      const params = cliParams(tool.parameters as TObject, input as Record<string, unknown>);
+      if (Object.hasOwn(params, "account") && !process.argv.slice(2).some(arg => /^--account(?:=|$)/.test(arg))) {
+        throw new Error("Use --account to select an account.");
+      }
+      return tool.execute(id, params, ...rest);
     },
-  });
+  };
+}
+
+export const cliSchema = Type.Object({
+  cliProfile: Type.Optional(Type.String({ description: "Private operator JSON file. Select with --account." })),
+  ...Object.fromEntries(["features", "optionalTools", "accountAlias", "clientId", "clientSecret", "tenant",
+    "refreshToken", "directTokenStatePath", "tokenBrokerUrl", "tokenBrokerSecret", "mailStorePath",
+    "personalCalendarNames", "familyCalendarNames", "oneDriveDeniedPaths", "maskPrivateFamilyEvents",
+    "allowCalendarDeletion", "mailSignature", "attachmentSaveDirectory"].map(key => [key, Type.String()])),
+});
+
+function readProfile(path: string): Accounts {
+  let data: unknown;
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() ||
+          (stat.mode & 0o077) !== 0 || stat.size > 1024 * 1024) throw new Error();
+      data = JSON.parse(readFileSync(fd, "utf8"));
+    } finally { closeSync(fd); }
+  } catch {
+    throw new Error("Cannot read M365_CLI_PROFILE. Use valid JSON in an operator-owned private file (0600).");
+  }
+  validateAccounts(data, "profile");
+  for (const account of Object.values(data.accounts)) {
+    for (const value of [account.clientSecret, account.refreshToken, account.tokenBrokerSecret]) {
+      if (value !== undefined && typeof value !== "string") throw new Error("CLI profiles cannot resolve OpenClaw secrets");
+    }
+  }
+  return data.accounts;
+}
+
+export function operatorConfig(input: Record<string, unknown>) {
+  const env = input as Record<string, string>;
+  if (process.env.M365_CLI_PROFILE !== undefined && !env.cliProfile) {
+    throw new Error("M365_CLI_PROFILE must name a private profile");
+  }
+  if (env.cliProfile) return { accounts: readProfile(env.cliProfile), mode: "profile" as const };
+  if (["ACCOUNTS", "DEFAULT_AGENTS", "ACCESS", "AGENTS", "TOOL_AGENTS"].some(key => process.env["M365_" + key]?.trim())) {
+    throw new Error("Host policy variables are unsupported. Use a private M365_CLI_PROFILE.");
+  }
+  // Preserve standalone single-user defaults only in the CLI entry point.
+  const csv = (s?: string) => s?.split(",").map(value => value.trim()).filter(Boolean);
+  const json = (s?: string) => {
+    try { return s && JSON.parse(s); }
+    catch { throw new Error("Invalid JSON in Microsoft 365 environment"); }
+  };
+  const alias = env.accountAlias ?? "primary";
+  assertAlias(alias);
+  const broker = env.tokenBrokerUrl || env.tokenBrokerSecret;
+  const account: Account = {
+    features: parseM365Features(env.features),
+    optionalTools: csv(env.optionalTools),
+    ...broker ? {
+      tokenBrokerSecret: env.tokenBrokerSecret,
+      tokenBrokerUrl: env.tokenBrokerUrl || DEFAULT_TOKEN_BROKER_URL,
+    } : {
+      tenant: env.tenant, clientId: env.clientId, clientSecret: env.clientSecret, refreshToken: env.refreshToken,
+      directTokenStatePath: env.directTokenStatePath || DEFAULT_DIRECT_TOKEN_STATE_PATH,
+    },
+    personalCalendarNames: csv(env.personalCalendarNames),
+    familyCalendarNames: csv(env.familyCalendarNames),
+    allowCalendarDeletion: env.allowCalendarDeletion === "true",
+    maskPrivateFamilyEvents: env.maskPrivateFamilyEvents === "true",
+    oneDriveDeniedPaths: json(env.oneDriveDeniedPaths),
+    mailSignature: json(env.mailSignature),
+    attachmentSaveDirectory: env.attachmentSaveDirectory,
+    mailStorePath: env.mailStorePath,
+  };
+  const config = { accounts: { [alias]: account } };
+  validateAccounts(config, "environment");
+  return { ...config, mode: "environment" as const, showAlias: !!env.accountAlias };
 }

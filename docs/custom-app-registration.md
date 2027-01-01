@@ -197,6 +197,5 @@ The plugin must not keep a separate refresh token when broker mode is enabled.
 That prevents competing refresh-token rotations.
 
 Direct mode is only supported for a single plugin process. It owns a separate
-durable token state file (by default
-`~/.openclaw/state/m365-direct-token.json`). Deployments with multiple plugin
+durable token state file. Set `directTokenStatePath` explicitly for each named account. Deployments with multiple plugin
 processes must use the broker so refresh-token rotation has one owner.

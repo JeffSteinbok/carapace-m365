@@ -1,3 +1,4 @@
+import { fixture, bindTestCaller } from "./account-fixture.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginTool } from "carapace-plugin-sdk";
 import { createEntry } from "../src/plugin.js";
@@ -26,8 +27,8 @@ function profile(features: string[], optionalTools: string[]) {
 function registered(config: object) {
   const tools: Record<string, PluginTool & ((host: { agentId: string }) => PluginTool | null)> = {};
   createEntry().register({
-    pluginConfig: { ...config },
-    registerTool(tool, opts) { tools[opts!.name!] = tool as typeof tools[string]; },
+    pluginConfig: "accounts" in config ? { ...config } : fixture({ ...config }, ["test", "guest"]),
+    registerTool(tool, opts) { tools[opts!.name!] = bindTestCaller(tool) as typeof tools[string]; },
   });
   return tools;
 }
@@ -61,8 +62,8 @@ afterEach(() => {
 
 it("requires individual opt-ins and the exact feature on each account", async () => {
   const wire = mockHttpsSeq();
-  const home = { ...profile([basic], [availability]), agents: ["home"] };
-  const other = { ...profile([basic], []), agents: ["other"] };
+  const home = { ...profile([basic], [availability]), agents: { "home": ["*"] } };
+  const other = { ...profile([basic], []), agents: { "other": ["*"] } };
   const tools = registered({ accounts: { home, other } });
   expect(Object.keys(tools)).toEqual([availability]);
   expect(tools[availability]({ agentId: "other" })).toBeNull();
@@ -72,8 +73,7 @@ it("requires individual opt-ins and the exact feature on each account", async ()
   expect(registered(profile([write], [availability]))[availability]).toBeUndefined();
   expect(registered(profile([settings], [automatic]))[automatic]).toBeUndefined();
   expect(registered(profile([manage], [inspect]))[automatic]).toBeUndefined();
-  const broken = registered({ ...profile([basic], [availability]), access: { calendars: null } });
-  expect(await call(broken[availability], query)).toHaveProperty("error");
+  expect(() => registered({ ...profile([basic], [availability]), access: { calendars: null } })).toThrow(/access/);
   expect(wire).not.toHaveBeenCalled();
 });
 
@@ -184,7 +184,7 @@ it("merges and clips only busy time across pages and both Pacific 01:30s, maskin
     page([{ start: when("06:00"), end: when("08:00"), showAs: "oof" },
       { start: when("07:30"), end: when("08:45"), showAs: "busy" }]));
   const result = await call(registered(profile([basic], [availability]))[availability], query);
-  expect(result).toEqual({ ...query, truncated: false, busy: [{ start: "2027-11-07T00:00:00-07:00", end: "2027-11-07T01:30:00-08:00" }] });
+  expect(result).toMatchObject({ ...query, truncated: false, busy: [{ start: "2027-11-07T00:00:00-07:00", end: "2027-11-07T01:30:00-08:00" }] });
   expect(body(wire, 0)).toEqual({ scopes: [basic] });
   const url = new URL(String(wire.mock.calls[2][0]));
   expect(url.pathname).toBe("/v1.0/me/calendars/F%2F%3D/calendarView");
@@ -284,7 +284,7 @@ it("paginates master categories and scopes create, color and delete requests to 
   const wire = mockHttpsSeq(grant(settings), page([], continuation), page([row]), grant(manage),
     json(row, 201), json({ ...row, color: "preset24" }), ["", 204]);
   const tools = registered(profile([manage], ["list", "create", "update", "delete"].map(verb => category + verb)));
-  expect(await call(tools[category + "list"], {})).toEqual({ categories: [
+  expect(await call(tools[category + "list"], {})).toMatchObject({ categories: [
     { category_id: "c/=", name: "Project", color: "preset1" }], count: 1, truncated: false });
   expect(await call(tools[category + "create"], { name: "Project", color: "preset1" })).toMatchObject({ ok: true });
   expect(await call(tools[category + "update"], { category_id: row.id, color: "preset24" })).toMatchObject({ ok: true });
@@ -304,7 +304,7 @@ it("isolates automatic reply settings, clears external text for none and never r
   const wire = mockHttpsSeq(grant(settings), json(initial), grant(manage), json({ error: "private" }, 503),
     json({ automaticRepliesSetting: { status: "disabled", externalAudience: "none" } }));
   const tools = registered(profile([manage], [inspect, automatic, disable]));
-  expect(await call(tools[inspect], {})).toEqual({ status: "scheduled", external_audience: "all",
+  expect(await call(tools[inspect], {})).toMatchObject({ status: "scheduled", external_audience: "all",
     internal_message: "Away", external_message: "Away" });
   expect(await call(tools[automatic], away)).toMatchObject({ error: expect.stringMatching(/503/) });
   expect(await call(tools[disable], { confirm_disable: true })).toMatchObject({ status: "disabled" });

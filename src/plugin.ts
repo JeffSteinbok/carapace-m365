@@ -1,1 +1,1 @@
-export { createEntry } from "./index.js";
+export { createEntry, createCliEntry } from "./index.js";

@@ -1,0 +1,63 @@
+{
+  "plugins": {
+    "entries": {
+      "m365": {
+        "enabled": true,
+        "config": {
+          "features": [
+            "Mail.ReadWrite",
+            "Calendars.ReadWrite"
+          ],
+          "defaultAgents": [
+            "alex",
+            "digest"
+          ],
+          "tokenBrokerUrl": "https://broker.example.invalid/token",
+          "tokenBrokerSecret": "<fake-alex-secret>",
+          "maskPrivateFamilyEvents": true,
+          "access": {
+            "calendars": {
+              "personal": {
+                "read": [
+                  {
+                    "agent": "alex"
+                  }
+                ],
+                "write": [
+                  {
+                    "agent": "alex",
+                    "sender": "owner"
+                  }
+                ]
+              },
+              "family": {
+                "read": [
+                  {
+                    "agent": [
+                      "alex",
+                      "digest"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "accounts": {
+            "sam": {
+              "agents": [
+                "sam"
+              ],
+              "features": [
+                "Calendars.Read",
+                "Mail.Read"
+              ],
+              "maskPrivateFamilyEvents": true,
+              "tokenBrokerUrl": "https://broker.example.invalid/token/partner",
+              "tokenBrokerSecret": "<fake-sam-secret>"
+            }
+          }
+        }
+      }
+    }
+  }
+}

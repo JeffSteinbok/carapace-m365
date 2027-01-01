@@ -1,0 +1,22 @@
+{
+  "agents": [
+    "alex",
+    "digest",
+    "sam",
+    "shared",
+    "unassigned"
+  ],
+  "jobs": {
+    "daily-summary": "digest"
+  },
+  "brokerFeatures": {
+    "alex": [
+      "Mail.ReadWrite",
+      "Calendars.ReadWrite"
+    ],
+    "sam": [
+      "Calendars.Read",
+      "Mail.Read"
+    ]
+  }
+}

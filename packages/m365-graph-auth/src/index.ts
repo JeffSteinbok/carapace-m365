@@ -14,6 +14,7 @@ export {
   deriveAllowedGraphScopes,
   deriveFeatureGraphScopes,
   expandM365Features,
+  effectiveM365Features,
   getDisallowedGraphScopes,
   inferM365FeaturesFromScopes,
   isM365FeatureEnabled,

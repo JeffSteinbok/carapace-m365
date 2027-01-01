@@ -9,7 +9,7 @@ Do not disclose vulnerabilities in public issues.
 ## Permissions and credentials
 
 The app uses Microsoft Graph delegated permissions for the signed-in account.
-The default features request `Mail.ReadWrite`, `Mail.Send`,
+The login and single-user CLI defaults request `Mail.ReadWrite`, `Mail.Send`,
 `Calendars.ReadWrite`, and `Tasks.ReadWrite`. Read-only features request
 `Mail.Read`, `Calendars.Read`, `Tasks.Read`, or `Files.Read`. OneDrive write
 access requires `Files.ReadWrite`. Interactive login adds `offline_access` and
@@ -20,9 +20,8 @@ Use the login script's `--token-file` argument to save the initial refresh token
 to a new private file. For rotation, use the verified in-place update described in
 the README. Login requires a file destination and never prints the refresh token. Keep token files, terminal output, and service credentials out of
 version control. The broker persists rotated refresh tokens in its state file,
-one file per configured account. Direct mode keeps its token in
-`~/.openclaw/state/m365-direct-token.json` by default and supports a single
-process. These state files are protected by filesystem permissions where
+one file per configured account. Named direct accounts require distinct absolute
+state paths and one writer per file. These state files are protected by filesystem permissions where
 supported. Access tokens are cached in process memory.
 
 Keep broker endpoints private. Expose only the Graph webhook route through your
@@ -31,16 +30,18 @@ its configured scope allowlist before returning access tokens. The webhook
 matches the subscription and checks its client state before dispatch. Configure
 separate secrets, client state, and storage for each account.
 
-OpenClaw agent context selects the configured broker account. Assign agents
-explicitly with `accounts.<id>.agents` and `defaultAgents`, and configure each
-account's rule routes with `allowedAgents`. Unassigned agents are refused once
-assignments are configured. Keep broker credentials, state files, and rules
+OpenClaw supplies the agent and sender. Named accounts deny unassigned agents.
+A tool accepts `account` only among its caller’s eligible aliases. Shared-agent
+grants are shared by all callers subject to sender and resource checks.
+Use host policy for per-person consent, external sends, deletion and other
+sensitive actions. A shell with access to a broker secret or private CLI
+profile can bypass agent restrictions. Keep those files, token state and rules
 outside agent-accessible filesystems and shells. The gateway and broker
 operator retain access to the credentials for the accounts they manage.
 
 Calendar deletion or cancellation requires a per-account operator opt-in,
 the same event ID in the target and confirmation fields, and the existing
-calendar ACL check when configured. The confirmation field checks the target
+calendar write grant. The confirmation field checks the target
 selected by the caller. Per-call human approval requires a host policy. Ask
 the user to confirm the action before invoking the tool. Event IDs are validated
 and encoded as a single Graph path segment.
@@ -56,7 +57,7 @@ symlinks at the destination name are skipped.
 The [migration guide](docs/CONFIGURATION.md#local-file-transfers) describes separate,
 default-off account grants for draft attachments, sent attachments, OneDrive
 uploads and local downloads. Cloud read permission alone cannot enable local
-writes. The configured account and agent come from trusted host routing.
+writes. The host identifies the agent and the plugin verifies the selected account.
 The workspace and shared media directory have no implicit authority.
 
 The optional [mail attachment allowlist](docs/CONFIGURATION.md#attaching-published-reports)

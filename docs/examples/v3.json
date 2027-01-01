@@ -1,0 +1,78 @@
+{
+  "plugins": {
+    "entries": {
+      "m365": {
+        "enabled": true,
+        "config": {
+          "accounts": {
+            "alex": {
+              "features": [
+                "Mail.ReadWrite",
+                "Calendars.ReadWrite"
+              ],
+              "tokenBrokerUrl": "https://broker.example.invalid/token",
+              "tokenBrokerSecret": "<fake-alex-secret>",
+              "maskPrivateFamilyEvents": true,
+              "access": {
+                "calendars": {
+                  "personal": {
+                    "read": [
+                      {
+                        "agent": "alex"
+                      }
+                    ],
+                    "write": [
+                      {
+                        "agent": "alex",
+                        "sender": "owner"
+                      }
+                    ]
+                  },
+                  "family": {
+                    "read": [
+                      {
+                        "agent": [
+                          "alex",
+                          "digest"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              "agents": {
+                "alex": [
+                  "Mail.ReadWrite",
+                  "Calendars.ReadWrite"
+                ],
+                "digest": [
+                  "Mail.ReadWrite",
+                  "Calendars.ReadWrite"
+                ]
+              },
+              "optionalTools": [
+                "m365_calendars_create_meeting"
+              ]
+            },
+            "sam": {
+              "agents": {
+                "sam": [
+                  "Calendars.Read",
+                  "Mail.Read"
+                ]
+              },
+              "features": [
+                "Calendars.Read",
+                "Mail.Read"
+              ],
+              "maskPrivateFamilyEvents": true,
+              "tokenBrokerUrl": "https://broker.example.invalid/token/partner",
+              "tokenBrokerSecret": "<fake-sam-secret>",
+              "optionalTools": []
+            }
+          }
+        }
+      }
+    }
+  }
+}

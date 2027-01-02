@@ -1179,6 +1179,7 @@ export function resolveConfig(config: {
   [transferContext]?: TransferContext;
   personalCalendarNames?: string[];
   familyCalendarNames?: string[];
+  familyCalendarIdHash?: string;
   maskPrivateFamilyEvents?: boolean | string;
 }): OutlookCalendarConfig {
   const names = (values?: string[]) => (values ?? []).map(n => n.trim().toLowerCase()).filter(Boolean);
@@ -1199,5 +1200,6 @@ export function resolveConfig(config: {
     maskPrivateFamilyEvents: config.maskPrivateFamilyEvents === true,
     personalCalendarNames: names(config.personalCalendarNames),
     familyCalendarNames: names(config.familyCalendarNames),
+    familyCalendarIdHash: config.familyCalendarIdHash,
   };
 }

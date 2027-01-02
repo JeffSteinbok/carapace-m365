@@ -21,6 +21,7 @@
 | `oneDriveDeniedPaths` | `M365_ONE_DRIVE_DENIED_PATHS` (CLI JSON array) | Block [OneDrive paths and descendants](TOOLS.md#personal-onedrive-configuration-and-exclusions) and disable file writes |
 | `personalCalendarNames` | `M365_PERSONAL_CALENDAR_NAMES` | Extra comma-separated personal calendar names |
 | `familyCalendarNames` | `M365_FAMILY_CALENDAR_NAMES` | Extra comma-separated family calendar names |
+| `familyCalendarIdHash` | `M365_FAMILY_CALENDAR_ID_HASH` | Require the first configured family name and the SHA-256 digest of its Graph ID |
 | `maskPrivateFamilyEvents` | `M365_MASK_PRIVATE_FAMILY_EVENTS` (CLI) | Mask private family entries, including missing sensitivity, and protect them against targeted changes |
 | `mailSignature` | `M365_MAIL_SIGNATURE` (CLI JSON) | Optional [account signature](#mail-signatures) |
 | `mailAttachmentAccess` | Off | [Allowlisted report paths for an agent](#attaching-published-reports) |
@@ -343,6 +344,19 @@ matches. Remove overlapping aliases or rename the calendars in Outlook.
 Queries without a calendar and meeting invitations use Outlook's actual
 default ID. If the list doesn't identify it, the plugin checks
 `GET /me/calendar?$select=id`. An unverifiable default stops the call.
+
+For a shared calendar, set `familyCalendarIdHash` separately on each account.
+Independently verify the intended share and hash the exact Graph ID as UTF-8
+without a newline. Use lowercase hexadecimal. Keep the digest private. Put
+the expected display name first in `familyCalendarNames`. Every calendar
+operation then requires that exact pair, a unique inventory, and agreement
+between the first personal match, the single listed default and
+`GET /me/calendar?$select=id`. A rename, missing share or replacement blocks
+even personal operations until you verify the mapping again. Other aliases
+still count for collision checks. Pinned accounts reject event parents
+outside these two calendars even with an `other:` grant or no CLI ACL.
+Omit the digest to keep the name priority behavior above. A CLI profile
+must contain its own pins because it replaces environment configuration.
 
 Add an `access` block to restrict which agents and verified senders can read
 or write each calendar. The calendar ids are `personal` (the default calendar)

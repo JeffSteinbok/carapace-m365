@@ -80,6 +80,7 @@ export const accountSchema = Type.Object({
   mailStorePath: Type.Optional(nonblank),
   personalCalendarNames: Type.Optional(stringList),
   familyCalendarNames: Type.Optional(stringList),
+  familyCalendarIdHash: Type.Optional(nonblank),
   access: Type.Optional(Type.Object({
     calendars: Type.Record(Type.String({ pattern: "^(personal|family|other:.+)$" }), calendar, { additionalProperties: false }),
   }, { additionalProperties: false })),
@@ -129,6 +130,9 @@ export function validateAccounts(input: unknown, mode: Mode = "plugin"): asserts
     if (Array.isArray(account.agents)) invalid(path + ".agents", "replace the v2 list with an agent feature map");
     const error = Value.Errors(accountSchema, account).First();
     if (error) invalid(path + error.path.replaceAll("/", "."));
+    if (account.familyCalendarIdHash !== undefined && !account.familyCalendarNames?.[0]?.trim()) {
+      invalid(path + ".familyCalendarNames", "a pinned calendar requires a first family name");
+    }
     const checkFeatures = (values: string[], key: string) => {
       for (const [i, value] of values.entries()) {
         if (!(M365_FEATURES as readonly string[]).includes(value)) invalid(path + "." + key + "." + i, "Unknown feature");

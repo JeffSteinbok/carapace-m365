@@ -75,7 +75,7 @@ export const cliSchema = Type.Object({
   cliProfile: Type.Optional(Type.String({ description: "Private operator JSON file. Select with --account." })),
   ...Object.fromEntries(["features", "optionalTools", "accountAlias", "clientId", "clientSecret", "tenant",
     "refreshToken", "directTokenStatePath", "tokenBrokerUrl", "tokenBrokerSecret", "mailStorePath",
-    "personalCalendarNames", "familyCalendarNames", "oneDriveDeniedPaths", "maskPrivateFamilyEvents",
+    "personalCalendarNames", "familyCalendarNames", "familyCalendarIdHash", "oneDriveDeniedPaths", "maskPrivateFamilyEvents",
     "allowCalendarDeletion", "mailSignature", "attachmentSaveDirectory"].map(key => [key, Type.String()])),
 });
 
@@ -116,6 +116,9 @@ export function operatorConfig(input: Record<string, unknown>) {
     try { return s && JSON.parse(s); }
     catch { throw new Error("Invalid JSON in Microsoft 365 environment"); }
   };
+  if (process.env.M365_FAMILY_CALENDAR_ID_HASH !== undefined && !env.familyCalendarIdHash) {
+    throw new Error("Missing family calendar pin");
+  }
   const alias = env.accountAlias ?? "primary";
   assertAlias(alias);
   const broker = env.tokenBrokerUrl || env.tokenBrokerSecret;
@@ -130,7 +133,8 @@ export function operatorConfig(input: Record<string, unknown>) {
       directTokenStatePath: env.directTokenStatePath || DEFAULT_DIRECT_TOKEN_STATE_PATH,
     },
     personalCalendarNames: csv(env.personalCalendarNames),
-    familyCalendarNames: csv(env.familyCalendarNames),
+    familyCalendarNames: env.familyCalendarIdHash ? env.familyCalendarNames?.split(",") : csv(env.familyCalendarNames),
+    familyCalendarIdHash: env.familyCalendarIdHash,
     allowCalendarDeletion: env.allowCalendarDeletion === "true",
     maskPrivateFamilyEvents: env.maskPrivateFamilyEvents === "true",
     oneDriveDeniedPaths: json(env.oneDriveDeniedPaths),

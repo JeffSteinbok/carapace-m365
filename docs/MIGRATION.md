@@ -36,6 +36,14 @@ The equivalent checkout command is `npm run --silent migrate:v3 -- old.json alex
 3. Review a mechanical conversion before proposing any wider access. A common shared-chat grant is `"shared": ["Calendars.Read"]` on both accounts. Change jobs with two eligible accounts to supply `account`. Keep the account with any cursor, event or draft ID, confirmation and retry decision. Reissue outbound approvals for `accounts.<alias>`. Stop and verify an uncertain write.
 4. Review `["*"]` as an explicit grant of present and future features. Audit external sends, invitations, deletion, mailbox settings, OneDrive writes, local file access and Inbox rules individually. Keep hard approval gates. Calendar writes also need resource grants. A conversation prompt cannot enforce per-person consent.
 
+## Check callers and shared calendars
+
+If you wrapped tools with account-specific names, replace each wrapper call with the corresponding v3 operation. For example, an agent allowed to query two accounts must pass `account` to `m365_calendars_query_events`. With only one eligible account, the plugin can infer it. Remove obsolete wrapper names from prompts and tool lists. Check the scripts your scheduled jobs launch. A job that still launches the same script can keep its command and schedule.
+
+For shared calendars, check the actual default and intended share separately in each mailbox. Multiple names can match different calendars. Without a pin, removing the preferred calendar can cause another match to take its place. To prevent this, put the intended name first in `familyCalendarNames` and set [`familyCalendarIdHash`](CONFIGURATION.md) for each account. Use the SHA-256 digest of that mailbox’s verified calendar ID, encoded as UTF-8 without a trailing newline, in lowercase hex. Keep the digest private. The offline validator cannot verify the ID with Microsoft.
+
+Test each [standalone CLI](CLI.md) profile separately. Profiles need their own pins. A missing, renamed or replaced pinned calendar blocks even personal calendar operations. If that happens, verify the share again before changing the pin.
+
 ## Cutover and rollback
 
 After separate approval, capture protected copies of the old package, configuration, service settings and subscription metadata. Keep current refresh-token state in place. Use one active plugin and one writer per state file. Verify broker URLs, mailbox identities and incoming routes, then check real multi-page reads with the authorized consumer after reload. Exercise writes only with fixtures. Broker upgrades and new Microsoft grants are separate operations.

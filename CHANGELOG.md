@@ -12,6 +12,8 @@
   optional meeting invitations. Reject excluded OneDrive paths before auth.
 - Add private operator profiles and `--account` to the generated CLI. Single
   account environment use remains available.
+- Optionally pin a shared calendar by name and ID digest and verify the
+  personal default on every call. See [calendar access](docs/CONFIGURATION.md#calendar-access-control).
 
 ### Other changes
 

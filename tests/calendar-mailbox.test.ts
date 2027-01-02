@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { fixture, bindTestCaller } from "./account-fixture.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginTool } from "carapace-plugin-sdk";
@@ -137,6 +138,54 @@ it.each([
     ...(lookup ? [["GET", GRAPH_BASE + "/me/events/E%3D/calendar?$select=id,name"]] : []),
     ["GET", GRAPH_BASE + "/me/calendars?$select=id,name,isDefaultCalendar&$top=50"],
   ]);
+});
+
+const pinned = {
+  familyCalendarNames: ["  Shared ", "Your Family"],
+  familyCalendarIdHash: createHash("sha256").update("S").digest("hex"),
+  allowCalendarDeletion: true,
+};
+const mine = { id: "C", name: "Calendar", isDefaultCalendar: true };
+const shared = { id: "S", name: "SHARED" };
+const alternate = { id: "A", name: "Family" };
+
+for (const calendar of ["personal", "family"]) it.each([
+  [mine, alternate],
+  [mine, alternate, { ...shared, name: "Renamed" }],
+  [mine, alternate, { ...shared, id: "Replacement" }],
+  [mine, shared, shared],
+  [mine, shared, { ...shared, id: "D", name: " shared " }],
+  [mine, shared, { ...alternate, isDefaultCalendar: true }],
+  [{ ...mine, isDefaultCalendar: false }, shared],
+  [{ ...mine, isDefaultCalendar: false }, { ...mine, id: "D", name: "Personal" }, shared],
+])("rejects drift before " + calendar + " creation (%j)", async (...rows) => {
+  const tools = registered({ ...profile([write], []), ...pinned });
+  const wire = mockHttpsSeq(grant(write), page(rows));
+  expect(await call(tools.m365_calendars_create_event, { ...meeting, calendar }))
+    .toMatchObject({ error: expect.stringMatching(/Ambiguous/) });
+  expect(wire.mock.calls.slice(1).every(([url, options]) => options.method === "GET" &&
+    String(url).includes("/me/calendars?"))).toBe(true);
+});
+
+it.each([
+  ["m365_calendars_fetch", read, { calendar: "all" }],
+  ["m365_calendars_query_events", read, { uid: "uid" }],
+  ["m365_calendars_query_events", read, query],
+  ["m365_calendars_create_event", write, { ...meeting, calendar: "family" }],
+  ["m365_calendars_create_meeting", write, { ...meeting, to: "a@example.invalid" }],
+  ["m365_calendars_update_event", write, { event_id: event.id, subject: "Changed" }],
+  ["m365_calendars_delete_event", write, { event_id: event.id, confirm_event_id: event.id }],
+  [availability, basic, query], [instances, read, query],
+  [edit, write, { ...target, subject: "Changed" }], [cancel, write, target],
+  [rsvp, write, { ...target, response: "accept", send_response: true }],
+] as const)("checks the independent default for %s (%s, %j)", async (name, scope, params) => {
+  const tools = registered({ ...profile([basic, write], [availability, instances, edit, cancel, rsvp]), ...pinned });
+  const lookup = name === "m365_calendars_update_event" || name === "m365_calendars_delete_event";
+  const wire = mockHttpsSeq(grant(scope), ...(lookup ? [json(shared)] : []),
+    page([alternate, shared, mine]), json({ id: "A" }));
+  expect(await call(tools[name], params)).toMatchObject({ error: expect.stringMatching(/default Outlook/) });
+  expect(wire.mock.calls.at(-1)![0]).toBe(GRAPH_BASE + "/me/calendar?$select=id");
+  expect(wire.mock.calls.slice(1).every(([, options]) => options.method === "GET")).toBe(true);
 });
 
 it("blocks the legacy update before a private family subject can be returned as personal", async () => {

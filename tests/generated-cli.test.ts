@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -91,6 +92,60 @@ it("keeps private details masked for a distinct family calendar", () => {
   expect(result.stdout + result.stderr).not.toMatch(/private-id|PRIVATE_FIXTURE/);
   expect(result.wire[2].url).toContain("/me/calendars/F/calendarView?");
 });
+
+const pin = {
+  M365_FAMILY_CALENDAR_NAMES: "Shared,Your Family", M365_ALLOW_CALENDAR_DELETION: "true",
+  M365_FAMILY_CALENDAR_ID_HASH: createHash("sha256").update("S").digest("hex"),
+  M365_MASK_PRIVATE_FAMILY_EVENTS: "true",
+};
+const mine = { id: "C", name: "Calendar", isDefaultCalendar: true };
+const alternate = { id: "A", name: "Family" };
+const share = { name: "Shared", id: "S" };
+
+it("rejects an empty CLI pin or primary family name before authorization", () => {
+  for (const env of [{ ...pin, M365_FAMILY_CALENDAR_ID_HASH: " " }, { ...pin, M365_FAMILY_CALENDAR_NAMES: ",Family" }]) {
+    const result = invoke("Calendars.Read", "", ["m365-calendars-fetch", "family", "--json"], [], env);
+    expect(result.status).toBe(1);
+    expect(result.wire).toEqual([]);
+  }
+});
+
+it.each([false, true])("checks CLI routing and masks private events, reverse=%s", reverse => {
+  const rows = [alternate, mine, share];
+  const result = invoke("Calendars.Read", "", ["m365-calendars-fetch", "family", "7", "--json"], [
+    grant("Calendars.Read"), [200, { value: reverse ? rows.reverse() : rows }], [200, mine],
+    [200, { value: [{ id: "hidden", sensitivity: "private", subject: "PRIVATE_FIXTURE" }] }],
+  ], pin);
+  expect(result.wire.at(-1).url).toContain("/me/calendars/S/calendarView?");
+  expect(JSON.parse(result.stdout).family.events[0].subject).toBe("busy (private)");
+  expect(result.stdout).not.toMatch(/hidden|PRIVATE_FIXTURE/);
+});
+
+it.each([
+  ["create-event", ["Test", "2027-01-01T10:00", "--calendar", "family"], "POST"],
+  ["update-event", ["E", "--show-as", "free"], "PATCH"],
+  ["delete-event", ["E", "E"], "DELETE"],
+] as const)("pins CLI %s even without a host ACL", (name, args, method) => {
+  const scope = "Calendars.ReadWrite";
+  const run = (rows: object[], parent: object, sensitivity = "normal") => invoke(scope, "",
+    ["m365-calendars-" + name, ...args, "--json"], [
+      grant(scope), ...(method === "POST" ? [] : [[200, parent]]), [200, { value: rows }], [200, mine],
+      ...(method === "POST" ? [] : [[200, { sensitivity }]]), [200, { id: "E" }],
+    ], pin);
+  const rows = [mine, alternate, share];
+  const ok = run(rows, share);
+  expect(JSON.parse(ok.stdout)).toMatchObject({ success: true, event_id: "E" });
+  expect(ok.wire.at(-1)).toMatchObject({ method, url: base + "/me/calendars/S/events" + (method === "POST" ? "" : "/E") });
+  for (const denial of [
+    run([mine, alternate], alternate), run([mine, alternate, { ...share, name: "Moved" }], alternate),
+    run([mine, alternate, { ...share, id: "replacement" }], alternate),
+    run([mine, share, share], share), run([{ ...mine, isDefaultCalendar: false }, share], share),
+    ...(method === "POST" ? [] : [run(rows, alternate), run(rows, share, "private")]),
+  ]) {
+    expect(JSON.parse(denial.stdout)).toHaveProperty("error");
+    expect(denial.wire.slice(1).every(row => row.method === "GET")).toBe(true);
+  }
+}, 20000);
 
 it("requires a response choice and routes a silent RSVP to one calendar occurrence", () => {
   const tool = "m365_calendars_rsvp";

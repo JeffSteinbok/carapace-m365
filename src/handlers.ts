@@ -42,6 +42,7 @@ export interface OutlookCalendarConfig {
   transferContext?: TransferContext;
   personalCalendarNames: string[];
   familyCalendarNames: string[];
+  familyCalendarIdHash?: string;
   maskPrivateFamilyEvents?: boolean;
 }
 
@@ -411,6 +412,7 @@ const ambiguousCalendar = "Ambiguous calendar mapping. Check personal and family
 // selects a calendar within a role but must never override a cross-role match.
 async function calendarRoutes(token: string, config: OutlookCalendarConfig) {
   const { rows } = await readCollection(token, "/me/calendars?$select=id,name,isDefaultCalendar&$top=50", "calendar");
+  const pin = config.familyCalendarIdHash;
   const byName = new Map<string, string>();
   const byId = new Map<string, string>();
   let defaultId: string | undefined;
@@ -420,7 +422,8 @@ async function calendarRoutes(token: string, config: OutlookCalendarConfig) {
       throw new Error("Invalid Microsoft Graph calendar");
     }
     const key = name.trim().toLowerCase();
-    if ((byName.has(key) && byName.get(key) !== id) || (byId.has(id) && byId.get(id) !== key)) {
+    if ((byName.has(key) && (pin !== undefined || byName.get(key) !== id)) ||
+        (byId.has(id) && byId.get(id) !== key)) {
       throw new Error(ambiguousCalendar);
     }
     byName.set(key, id);
@@ -439,9 +442,16 @@ async function calendarRoutes(token: string, config: OutlookCalendarConfig) {
 
   // The implicit personal route is Graph's actual default, whose name can
   // be localized or overridden. Never guess that ID from a display name.
-  if (!defaultId) {
+  if (pin !== undefined) {
+    // All aliases still participate in collision checks. Only the first
+    // configured name AND its independently verified ID can route traffic.
+    const required = byName.get(config.familyCalendarNames[0]);
+    if (!required || createHash("sha256").update(required).digest("hex") !== pin ||
+        !defaultId || personal[0] !== defaultId) throw new Error(ambiguousCalendar);
+  }
+  if (!defaultId || pin !== undefined) {
     const current = await graphGet(token, "/me/calendar?$select=id") as GraphRow;
-    if (typeof current.id !== "string" || !byId.has(current.id)) {
+    if (typeof current.id !== "string" || !byId.has(current.id) || (defaultId && current.id !== defaultId)) {
       throw new Error("Cannot verify the default Outlook calendar");
     }
     defaultId = current.id;
@@ -742,6 +752,11 @@ async function writableEventPath(
   }
   const key = parent.id === ids.get("personal") ? "personal" : parent.id === ids.get("family") ? "family" :
     "other:" + (parent.name ?? "unknown");
+  // Standalone CLI users may have no ACL. A pin still excludes every
+  // other event parent, including a renamed share or secondary alias.
+  if (config.familyCalendarIdHash !== undefined && key.startsWith("other:")) {
+    throw new Error("Event is outside the selected calendars");
+  }
   const denied = authorize(key);
   if (denied) throw new Error(denied.error);
   const path = "/me/calendars/" + graphId(parent.id) + mailboxPath.slice("/me".length);
